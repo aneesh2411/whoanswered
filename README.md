@@ -2,9 +2,20 @@
 
 [Project site](https://aneesh2411.github.io/whoanswered/)
 
-WhoAnswered is the Two-Second Decision Challenge, an open benchmark for the
-first two seconds of an outbound call. It asks who or what answered, when an
-agent should commit to a decision, and when it should say it is uncertain.
+WhoAnswered is a public evaluation suite for the first two seconds of an
+outbound call. It asks who or what answered, when an agent should commit to a
+decision, and when it should say it is uncertain.
+
+What exists today: labeled synthetic call-opening scenarios (the public v1
+pack has 29), reference detectors that commit to human, voicemail, or call
+screener or abstain as uncertain, and a replay harness that scores any
+detector against the corpus. All audio and transcripts are authored
+synthetic signals; real ASR output and real phone audio are untested.
+
+Where this is going: a production detection package, a pip-installable
+detector a voice agent can drop into a live call, validated on real phone
+audio against this suite. Until that ships, this repo is the evaluation
+suite and reference detectors, not a production detector.
 
 ## Install
 
