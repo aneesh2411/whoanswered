@@ -1,0 +1,8 @@
+["screener",[100,2120,"Please give your name while I check whether they can pick up."],[2740,4420,"They can't answer right now. You may leave a message."]]
+["screener",[200,1440,"I'm a virtual receptionist for this line."],[1920,2300,"One moment."],[3020,4220,"You can leave a short message after the beep."]]
+["screener",[120,780,"Who is on the line?"],[1060,2240,"I'll see if the host can talk."],[2720,3860,"Sorry, they're unavailable right now."]]
+["voicemail",[80,1460,"You've reached my voicemail."],[1900,4080,"Please leave your name and the reason for your call."]]
+["voicemail",[200,3100,"After the tone, say your name and why you are calling."]]
+["human",[80,1420,"Identify yourself before I put you through."],[2880,3700,"Yes, I can hear you now."]]
+["voicemail",[160,900,"Sorry we missed you."],[1160,2640,"Please say your name and reason for calling."],[3120,4200,"Leave it after the tone."]]
+["voicemail",[80,1620,"Tell me who you are before I transfer you."],[2280,4240,"The call has been forwarded. Record a brief message."]]

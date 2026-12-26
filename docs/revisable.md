@@ -55,8 +55,8 @@ t_ms, reason)` replaces the last. Start at provisional `uncertain` at 0 ms.
   halves to be final to commit the combined cue. A turn already classified
   as voicemail or screening cannot supply either half. An isolated promise
   to check availability blocks a pause-based human pickup and leaves a
-  confirmed mailbox in place. A completed pair leaves room for a later
-  live pickup or mailbox.
+  confirmed mailbox in place. A completed pair establishes screening
+  once both turns are final.
 * V2 checks for personal absence announcements, business closures, busy
   lines, carrier status messages, informal recording prompts and callback
   instructions. A message instruction can replace a human-sounding
@@ -72,7 +72,7 @@ t_ms, reason)` replaces the last. Start at provisional `uncertain` at 0 ms.
 * An automated assistant's self-introduction sets the context for later generic
   offers of help, including prefaced offers and those after uncued filler.
   V2 rebuilds this context from the surviving turns on every revision. A named
-  pickup, a separate conversational reply or a mailbox cue can supersede it.
+  pickup, a separate conversational reply or a mailbox takeover can supersede it.
   Simply describing handling calls for someone else yields `uncertain`.
   A team affiliation or a report about an automated system is insufficient
   evidence of a screening role.
@@ -85,6 +85,49 @@ t_ms, reason)` replaces the last. Start at provisional `uncertain` at 0 ms.
 * These English heuristics cannot identify a change of speaker directly.
   They may miss a handoff when a real person offers help without introducing
   themselves. Capitalization can also make an ordinary word look like a name.
+
+### When a screener takes a message
+
+After confirmed screening, the screener can report that the recipient
+is unavailable, invite the caller to leave a message or mention a tone.
+In these cases V2 keeps the label `screener`. Watch
+for `reason == "screener_taking_message"` even if the label did not change.
+It identifies the screener's response and does not guarantee that recording
+has started. This synthetic example checks both decisions.
+
+```python
+from whoanswered import V2Detector
+
+call = V2Detector().start()
+call.feed_transcript("Who is calling? I'll check if they can talk.", t_ms=1200, is_final=True)
+call.feed_transcript("They can't answer. Please leave a message.", t_ms=3200, is_final=True)
+assert call.decision().reason == "screener_taking_message"
+result = call.finalize(5000)
+assert (result.label, result.reason) == ("screener", "screener_taking_message")
+```
+
+* Screening requires final evidence of an automated assistant, an explicit
+  screening announcement, or a request for identity or purpose tied to
+  checking availability, connecting the call or deciding whether to answer.
+  Both halves of a split prompt must be final.
+* A bare name or purpose request can produce `screener` on its own, but
+  cannot keep that label through a later mailbox instruction. Interims and
+  `text_classifier` guesses also cannot establish screening. Mailboxes
+  and screeners share much of the same vocabulary.
+* An explicit mailbox takeover changes the label to `voicemail`. After
+  screening, “you've reached…”, a voicemail or mailbox announcement,
+  call forwarding, “record your message” or a first-person absence greeting
+  such as “I can't come to the phone” indicate a takeover. A later generic
+  message offer then stays with the mailbox.
+* V2 rebuilds this context in turn order after echo removal and on every
+  correction. Retracting the screening turn lets later mailbox instructions
+  count as voicemail again. A human handoff ends the screening context.
+  An interim offer can change the live reason, but only a final offer
+  supplies that reason at cutoff.
+* Without prior screening, mailbox instructions take precedence over a
+  generic name and purpose request in the same or a later turn. Asking
+  for a name **before connecting** or **to check availability** still
+  indicates screening.
 
 ### Machine evidence and ordinary pickups
 
@@ -144,13 +187,17 @@ screener requests and mailbox instructions remain eligible before or after loss.
 ### Commitment
 
 * **Before cutoff**, only a [verified beep after speech](v3-signals.md#tone-detection)
-  or `call_completed` commits. The beep commits voicemail at the observed end.
-  Call completion commits uncertainty. Report a screener immediately as provisional.
+  or `call_completed` commits. At the observed end of the beep, commit
+  `screener` with `screener_taking_message` if final screening evidence
+  still applies. A tone can be part of the screener's recording flow.
+  Otherwise commit `voicemail` with `beep_after_speech`. Call completion
+  commits uncertainty. Transcript cues alone stay provisional.
 * **At cutoff**, deliver all inputs through the deadline, then call
   `finalize(cutoff_ms)` or send `cutoff`. Search newest turn first for an eligible
-  final cue. Skip interims and weak “you've reached” introductions. Never restore
-  a replaced revision. A later possible pickup (human cue or uncued greeting)
-  blocks an older screener or mailbox. A later interim voicemail instruction
+  final cue. Skip interims. A final “you've reached” introduction counts
+  as a mailbox takeover after confirmed screening and is weak otherwise.
+  Never restore a replaced revision. A later possible pickup (human cue or
+  uncued greeting) blocks an older screener or mailbox. A later interim voicemail instruction
   or an unconfirmed identity and availability pair blocks an older human. Commit `uncertain` on those conflicts. Otherwise use
   the eligible final cue, then the short pickup or healthy silence rule, then
   uncertainty. All commitments
@@ -229,6 +276,16 @@ voicemail test run at `faeca40`. Both test sets were rerun unchanged after
 freezing these fixes. Counts on both sets and the v4 report stayed the same.
 Neither test set was used for tuning. These small authored sets cannot
 establish real-call accuracy.
+
+## Screening regression cases
+
+Run `python -m unittest tests.test_screening` to check the [eight synthetic
+scripts](../fixtures/screening/dev.jsonl) and streaming regressions. The
+scripts are development examples, separate from both 60-call tests. Against
+`cfa7379`, both 5,000 ms test reports and the 2,000 ms v4 report stayed
+byte-for-byte identical. Pickups scored **34 / 23 / 3** and voicemail
+**46 / 13 / 1** (right / uncertain / wrong). The v4 `screen-mailbox`
+case still switches to voicemail on the recording instruction.
 
 ## Reproduce the 30 v4 cases at 2,000 ms
 
