@@ -22,4 +22,4 @@ Documentation = "https://github.com/aneesh2411/whoanswered/blob/main/docs/api.md
 packages = ["whoanswered"]
 
 [tool.setuptools.package-data]
-whoanswered = ["py.typed", "transcript_cues.json"]
+whoanswered = ["py.typed", "transcript_cues.json", "pickup_phrases.json"]
