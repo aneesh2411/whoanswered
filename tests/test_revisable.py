@@ -1,0 +1,234 @@
+import unittest
+
+from whoanswered.fixtures import FRAME_BYTES, FRAME_MS, SILENT_FRAME
+from whoanswered.revisable import Decision, V2Detector
+
+
+class RevisableTest(unittest.TestCase):
+    def setUp(self):
+        self.session = V2Detector().start()
+
+    def test_importable_from_package_root(self):
+        import whoanswered
+
+        self.assertIs(whoanswered.V2Detector, V2Detector)
+
+    def test_interim_and_final_can_be_replaced_even_after_final(self):
+        session = self.session
+        feed = session.feed_transcript
+        interim = feed("Leave a message", t_ms=50, is_final=False, utterance_id="a", revision=1)
+        self.assertEqual(interim, Decision("voicemail", "provisional", 50, "voicemail_phrase"))
+        human = feed("Hi, this is Lin.", t_ms=200, is_final=True, utterance_id="a", revision=3)
+        self.assertEqual((human.label, human.state), ("human", "provisional"))
+        for revision in (3, 2, 0):
+            self.assertIsNone(feed("At the beep", t_ms=300, is_final=True,
+                                   utterance_id="a", revision=revision))
+            self.assertIs(session.decision(), human)
+        correction = feed("Hello?", t_ms=400, is_final=True, utterance_id="a", revision=4)
+        self.assertEqual(correction.label, "uncertain")
+        self.assertEqual(session.finalize(500).label, "uncertain")
+
+    def test_late_revision_keeps_turn_order_and_retraction_restores_previous_turn(self):
+        feed = self.session.feed_transcript
+        feed("Record your name", t_ms=120, is_final=True, utterance_id="a", revision=1)
+        feed("Hi, this is Cal.", t_ms=200, is_final=True, utterance_id="b", revision=1)
+        self.assertIsNone(feed("After the tone", t_ms=220, is_final=True, utterance_id="a", revision=2))
+        self.assertEqual(self.session.decision().label, "human")
+        update = feed("", t_ms=260, is_final=True, utterance_id="b", revision=2)
+        self.assertEqual(update.label, "voicemail")
+
+    def test_final_mailbox_cue_can_yield_to_a_later_conversation(self):
+        s = self.session
+        mailbox = s.feed_transcript("I am not available.", t_ms=500, final=True)
+        self.assertEqual((mailbox.label, mailbox.state), ("voicemail", "provisional"))
+        human = s.feed_transcript("Can you hear me now?", t_ms=900, final=True)
+        self.assertEqual((human.label, human.state), ("human", "provisional"))
+        self.assertEqual(s.finalize(1000).label, "human")
+
+    def test_legacy_final_flag_anonymous_partial_and_cutoff(self):
+        s = self.session
+        s.feed_transcript("Leave a message", t_ms=100, final=False)
+        self.assertEqual(s.feed_transcript("One moment", t_ms=140, final=True).label, "uncertain")
+        s.feed_transcript("Hi, what time is it?", t_ms=160, final=True)
+        s.feed_transcript("Leave your message", t_ms=2000, final=True)
+        result = s.feed_event("cutoff", t_ms=2000)
+        self.assertEqual(result, Decision("voicemail", "committed", 2000, "voicemail_phrase"))
+        self.assertIsNone(s.feed_transcript("Hey, who called?", t_ms=2010, final=True))
+        self.assertIsNone(s.feed_audio(b"", t_ms=2020, stream_ok=False))
+        self.assertIsNone(s.feed_event("call_completed", t_ms=2200))
+        self.assertIs(s.finalize(3000), result)
+
+    def test_prompt_replaces_bad_partial_and_keeps_version_through_tail(self):
+        s = V2Detector(echo_tail_ms=50).start()
+        prompt = "Hi, who's on line 2?"
+        s.feed_playback("start", prompt_text=prompt, t_ms=10)
+        s.feed_transcript("At the beep", t_ms=40, is_final=False, utterance_id="a", revision=1)
+        echo = s.feed_transcript("HI WHO’S ON LINE 2", t_ms=80, is_final=True, utterance_id="a", revision=2)
+        self.assertEqual(echo.label, "uncertain")
+        s.feed_playback("end", t_ms=100)
+        self.assertIsNone(s.feed_transcript(prompt, t_ms=150, final=True))
+        self.assertIsNone(s.feed_transcript("At the beep", t_ms=151, is_final=True,
+                                            utterance_id="a", revision=1))
+        self.assertEqual(s.feed_transcript(prompt, t_ms=152, final=True).label, "human")
+
+    def test_one_changed_word_is_barge_in_and_unknown_prompt_keeps_speech(self):
+        for prompt in ("Hi, who is on line 1?", None):
+            s = V2Detector().start()
+            s.feed_playback("start", prompt_text=prompt, t_ms=100)
+            result = s.feed_transcript("Hi, who is on line 2?", t_ms=400, final=True)
+            self.assertEqual(result.label, "human")
+
+    def test_partial_echo_during_playback_and_tail_then_after_expiry(self):
+        s = self.session
+        phrase = "Please state your name and reason for calling"
+        s.feed_playback("start", t_ms=0, prompt_text=f"Welcome. {phrase}, then wait.")
+        self.assertIsNone(s.feed_transcript(phrase.lower(), t_ms=300, final=False))
+        s.feed_playback("end", t_ms=400)
+        self.assertIsNone(s.feed_transcript(phrase, t_ms=700, final=True))
+        self.assertEqual(s.feed_transcript(phrase, t_ms=701, final=True).label, "screener")
+
+    def test_mixed_echo_keeps_barge_in_on_either_side(self):
+        for text, expected in (
+            ("Record your name. Hello, this is Pat.", "human"),
+            ("Hi, is this the front desk? Record your name.", "human"),
+            ("Record your name, then leave your message.", "voicemail"),
+        ):
+            with self.subTest(text=text):
+                s = V2Detector().start()
+                s.feed_playback("start", t_ms=0, prompt_text="Please record your name now.")
+                s.feed_transcript(text, t_ms=200, final=True)
+                self.assertEqual(s.finalize(500).label, expected)
+
+    def test_short_real_words_survive_prompt_filter(self):
+        for word in ("yes", "hello"):
+            s = V2Detector(silence_ms=20).start()
+            s.feed_audio(SILENT_FRAME, t_ms=20)
+            s.feed_playback("start", t_ms=20, prompt_text="Hello, please say yes.")
+            self.assertEqual(s.feed_transcript(word, t_ms=30, final=True).label, "uncertain")
+            self.assertEqual(s.finalize(40).label, "uncertain")
+
+    def test_delayed_start_one_missing_frame_jitter_and_duplicates(self):
+        for times in ((40, 60, 80), (20, 60, 80), (53, 76, 91)):
+            with self.subTest(times=times):
+                s = V2Detector(silence_ms=60).start()
+                for t_ms in times[:2]:
+                    self.assertIsNone(s.feed_audio(SILENT_FRAME, t_ms=t_ms))
+                    self.assertIsNone(s.feed_audio(SILENT_FRAME, t_ms=t_ms))
+                self.assertEqual(s.feed_audio(SILENT_FRAME, t_ms=times[2]).label, "silence")
+                self.assertEqual(s.finalize(times[2]).label, "silence")
+
+    def test_cutoff_lag_tolerance_counts_only_received_frames(self):
+        for silence_ms, cutoff, expected in (
+            (1980, 2000, "silence"), (2000, 2000, "uncertain"),
+            (1980, 2040, "silence"), (1980, 2041, "uncertain"),
+        ):
+            with self.subTest(silence=silence_ms, cutoff=cutoff):
+                s = V2Detector(silence_ms=silence_ms).start()
+                for t_ms in range(FRAME_MS, 2000, FRAME_MS):
+                    s.feed_audio(SILENT_FRAME, t_ms=t_ms)
+                self.assertEqual(s.finalize(cutoff).label, expected)
+        self.assertEqual(self.session.finalize(2000).label, "uncertain")
+
+    def test_configured_gap_limit_applies_between_frames_and_at_finalize(self):
+        with self.assertRaises(ValueError):
+            V2Detector(gap_tolerance_ms=-1)
+        for arrival, cutoff, expected in (
+            (65, 110, "silence"), (66, 90, "uncertain"), (65, 111, "uncertain"),
+        ):
+            s = V2Detector(gap_tolerance_ms=25, silence_ms=40).start()
+            s.feed_audio(SILENT_FRAME, t_ms=20)
+            s.feed_audio(SILENT_FRAME, t_ms=arrival)
+            self.assertEqual(s.finalize(cutoff).label, expected)
+
+    def test_contiguous_audio_up_to_cutoff_is_not_loss_with_zero_tolerance(self):
+        s = V2Detector(gap_tolerance_ms=0).start()
+        for t_ms in range(0, 1000, FRAME_MS):
+            s.feed_audio(SILENT_FRAME, t_ms=t_ms)
+        self.assertEqual(s.finalize(1000).label, "silence")
+
+    def test_connect_pop_only_resets_quiet_but_consecutive_activity_blocks_silence(self):
+        for active, expected in ((1, "silence"), (2, "uncertain")):
+            s = V2Detector(silence_ms=60).start()
+            for i in range(1, active + 1):
+                s.feed_audio(bytes(FRAME_BYTES), t_ms=20 * i)
+            for i in (1, 2):
+                self.assertIsNone(s.feed_audio(SILENT_FRAME, t_ms=20 * (active + i)))
+            last = 20 * (active + 3)
+            s.feed_audio(SILENT_FRAME, t_ms=last)
+            self.assertEqual(s.finalize(last).label, expected)
+
+    def test_activity_and_unclassified_speech_withdraw_silence(self):
+        for audio in (True, False):
+            s = V2Detector(silence_ms=20).start()
+            self.assertEqual(s.feed_audio(SILENT_FRAME, t_ms=20).label, "silence")
+            if audio:
+                update = s.feed_audio(bytes(FRAME_BYTES), t_ms=40)
+            else:
+                update = s.feed_transcript("Hello?", t_ms=40, is_final=True)
+                s.feed_audio(SILENT_FRAME, t_ms=40)
+            self.assertEqual(update.label, "uncertain")
+            self.assertEqual(s.finalize(40).label, "uncertain")
+
+    def test_real_loss_withdraws_name_greeting_but_keeps_later_final_instruction(self):
+        for loss in ("stop", "gap", "flag"):
+            with self.subTest(loss=loss):
+                s = V2Detector(silence_ms=20).start()
+                s.feed_audio(SILENT_FRAME, t_ms=20)
+                s.feed_transcript("Hi, this is Kai.", t_ms=30, final=True)
+                if loss == "stop":
+                    update = s.feed_event("stop", t_ms=40)
+                elif loss == "gap":
+                    update = s.feed_audio(SILENT_FRAME, t_ms=100)
+                else:
+                    update = s.feed_audio(b"", t_ms=40, stream_ok=False)
+                self.assertEqual((update.label, update.state), ("uncertain", "provisional"))
+                s.feed_audio(SILENT_FRAME, t_ms=120)
+                s.feed_transcript("After the tone", t_ms=130, final=False)
+                self.assertEqual(s.decision().label, "uncertain")
+                s.feed_transcript("After the tone", t_ms=160, final=True)
+                self.assertEqual(s.finalize(180).label, "voicemail")
+
+    def test_loss_preserves_strong_finals_but_never_infers_silence(self):
+        for text, label in (("Leave your message", "voicemail"), ("Record your name", "screener"),
+                            ("I can talk now.", "human"), ("You've reached Jay", "uncertain"),
+                            ("", "uncertain")):
+            with self.subTest(text=text):
+                s = V2Detector(silence_ms=20).start()
+                s.feed_audio(SILENT_FRAME, t_ms=20)
+                s.feed_transcript(text, t_ms=30, final=True)
+                s.feed_audio(b"", t_ms=40, stream_ok=False)
+                self.assertEqual(s.decision().label, label)
+                self.assertEqual(s.finalize(2000).label, label)
+
+    def test_cutoff_recovers_earlier_final_unless_a_pickup_is_possible(self):
+        for earlier, later, final, expected in (
+            ("Record your name", "You've reached Sam.", True, "screener"),
+            ("Leave your message", "Record your name", False, "voicemail"),
+            ("Hi, this is Kay.", "You've reached Kay.", True, "human"),
+            ("Hi, this is Kay.", "Leave a message", False, "uncertain"),
+            ("Record your name", "Hello, this is Kim.", False, "uncertain"),
+            ("Record your name", "Hello?", False, "uncertain"),
+            ("Leave your message", "Can you hear me?", False, "uncertain"),
+            ("Record your name", "Hi, this is Kim.", True, "human"),
+        ):
+            with self.subTest(earlier=earlier, later=later, final=final):
+                s = V2Detector().start()
+                s.feed_transcript(earlier, t_ms=100, final=True)
+                s.feed_transcript(later, t_ms=700, final=final)
+                self.assertEqual(s.finalize(800).label, expected)
+
+    def test_cutoff_does_not_resurrect_a_replaced_final(self):
+        s = self.session
+        s.feed_transcript("Record your name", t_ms=100, final=True, utterance_id="a", revision=1)
+        s.feed_transcript("At the beep", t_ms=700, final=False, utterance_id="a", revision=2)
+        self.assertEqual(s.finalize(800).label, "uncertain")
+
+    def test_isolation_and_missing_declared_audio(self):
+        detector = V2Detector()
+        first, second = detector.start(), detector.start()
+        first.feed_event("start", t_ms=0)
+        first.feed_transcript("Hi, this is Kai.", t_ms=100, final=True)
+        self.assertEqual(second.decision().label, "uncertain")
+        self.assertEqual(first.finalize(2000).label, "uncertain")
+        second.feed_event("call_completed", t_ms=160)
+        self.assertEqual(second.finalize(2000).t_ms, 160)

@@ -25,6 +25,20 @@ Use Python 3.12 or later and install from GitHub.
 pip install git+https://github.com/aneesh2411/whoanswered
 ```
 
+### Revisable decisions (opt-in)
+
+`V2Detector` keeps its label provisional and can change it as new transcript or
+audio evidence arrives. See [the session rules](docs/revisable.md). It has only
+been scored on authored synthetic cases.
+
+```python
+from whoanswered import V2Detector
+
+call = V2Detector().start()
+call.feed_transcript("Record your name for the host.", t_ms=450, is_final=True)
+print(call.decision().label)  # screener
+```
+
 ### Use it in your voice agent
 
 This synthetic greeting and pause exercise the same session API your agent
