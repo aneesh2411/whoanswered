@@ -6,7 +6,7 @@ from collections import Counter
 from functools import cache
 from importlib.resources import files
 from math import log
-from typing import Literal
+from typing import Literal, NamedTuple
 
 
 type Machine = Literal["voicemail", "screener"]
@@ -42,8 +42,14 @@ def _model() -> dict[str, tuple[float, ...]]:
     }
 
 
-def machine_hint(words: str) -> tuple[Machine | None, float]:
-    """Return the leading machine class and its margin over both alternatives."""
+class MachineHint(NamedTuple):
+    label: Machine | None
+    label_margin: float
+    risk_margin: float
+
+
+def machine_hint(words: str) -> MachineHint:
+    """Separate confidence in a particular machine class from evidence against human."""
     model = _model()
     scores = [0.0] * len(_LABELS)
     for feature in sorted(_features(words.split())):
@@ -53,8 +59,8 @@ def machine_hint(words: str) -> tuple[Machine | None, float]:
             for i, value in enumerate(model[feature]):
                 scores[i] += weight * value
     human, voicemail, screener = scores
-    if human >= max(voicemail, screener):
-        return None, 0.0
-    if voicemail > screener:
-        return "voicemail", voicemail - max(human, screener)
-    return "screener", screener - max(human, voicemail)
+    risk = max(voicemail, screener) - human
+    if risk <= 0 or voicemail == screener:
+        return MachineHint(None, 0.0, risk)
+    label: Machine = "voicemail" if voicemail > screener else "screener"
+    return MachineHint(label, min(risk, abs(voicemail - screener)), risk)

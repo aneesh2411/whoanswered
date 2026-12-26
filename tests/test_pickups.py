@@ -2,8 +2,9 @@ import json
 import unittest
 from hashlib import sha256
 from importlib.resources import files
+from unittest.mock import patch
 
-from fixtures.evaluate_pickups import FRAMES, ROOT
+from fixtures.evaluate_pickups import FRAMES, ROOT, predict
 from whoanswered import V2Detector
 
 
@@ -66,6 +67,79 @@ class PickupTest(unittest.TestCase):
                 for t in range(20, 2001, 20):
                     call.feed_audio(FRAMES["speech" if t <= 600 else "quiet"], t_ms=t)
                 self.assertEqual(call.finalize(2000).label, expected)
+
+    def test_machine_announcements_survive_possessives_requests_and_negation(self):
+        for text, expected in (
+            ("Hi, our assistant is screening your call.", "screener"),
+            ("My digital assistant is screening this call.", "screener"),
+            ("Could you please leave a message?", "voicemail"),
+            ("Would you please record a short message?", "voicemail"),
+            ("My mailbox is full, do not leave a message.", "voicemail"),
+            ("I didn't record a message. My voicemail is full.", "voicemail"),
+            ("I left a message. After the tone, speak clearly.", "voicemail"),
+            ("I checked my messages. Please hold while I locate the subscriber.", "screener"),
+        ):
+            with self.subTest(text=text):
+                call = V2Detector().start()
+                call.feed_transcript(text, t_ms=800, final=True)
+                self.assertEqual(call.finalize(5000).label, expected)
+                self.assertEqual(predict(V2Detector(), [(0, 800, text)]).label, expected)
+
+    def test_personal_reports_do_not_become_machine_instructions(self):
+        for text in (
+            "Our assistant called me yesterday.",
+            "I checked my voicemail.",
+            "I never leave a message after the tone.",
+            "I left a message after the beep.",
+            "We tried to record a message.",
+            "I heard your message. What's up?",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(predict(V2Detector(), [(0, 800, text)]).label, "human")
+        for text in (
+            "Do not leave a message.",
+            "Our assistant might answer.",
+            "Could you please leave a message for my cousin?",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(predict(V2Detector(), [(0, 800, text)]).label, "uncertain")
+
+    def test_polite_identification_request_vs_direct_question(self):
+        for text, expected in (
+            ("Could you please tell me who is calling?", "uncertain"),
+            ("Hi, would you tell us who's calling?", "uncertain"),
+            ("Please tell me who you are.", "uncertain"),
+            ("Would you mind telling me who is calling?", "uncertain"),
+            ("Please let me know who's calling.", "uncertain"),
+            ("Could you please tell me who's calling before I connect you?", "screener"),
+            ("Who's calling?", "human"),
+            ("May I ask who's calling?", "human"),
+            ("Could you please speak up?", "human"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(predict(V2Detector(), [(0, 800, text)]).label, expected)
+
+    def test_machine_risk_compares_to_human_even_when_machine_classes_tie(self):
+        # Synthetic log scores in human, voicemail, screener order.
+        for scores, expected in (
+            ((-10, -4, -4), "uncertain"),
+            ((-10, -4, -5), "uncertain"),
+            ((-10, -6, -4), "uncertain"),
+            ((-10, -7.25, -8), "uncertain"),
+            ((-10, -7.26, -8), "human"),
+            ((-4, -8, -8), "human"),
+            ((-10, -4, -9), "voicemail"),
+            ((-10, -9, -4), "screener"),
+        ):
+            with self.subTest(scores=scores), patch("whoanswered._pickup._model", return_value={"alo": scores}):
+                self.assertEqual(predict(V2Detector(), [(0, 600, "Alo")]).label, expected)
+
+    def test_split_machine_evidence_blocks_a_pause_and_an_earlier_intro(self):
+        prompt = (600, 1500, "Please introduce yourself when you hear the sound.")
+        intro = (0, 500, "This is Wren.")
+        for turns in ([prompt], [intro, prompt]):
+            self.assertEqual(predict(V2Detector(), turns).label, "uncertain")
+        self.assertEqual(predict(V2Detector(), [prompt, (2000, 2500, intro[2])]).label, "human")
 
     def test_no_words_or_no_speech_no_pickup(self):
         for text, duration in ((None, 400), ("", 400), ("...", 400), ("Yep", 0), ("Yep", 20)):

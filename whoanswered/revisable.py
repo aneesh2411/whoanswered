@@ -113,6 +113,12 @@ _CALL_MANAGEMENT = re.compile(
 _IDENTITY = re.compile(
     r"\b(?:your (?:full |first )?name|introduce yourself|who(?:s| is) calling|who you are)\b"
 )
+_POLITE_IDENTITY = re.compile(
+    r"\b(?:(?:can|could|would|will) you (?:please |kindly )?|please |kindly )"
+    r"(?:mind )?(?:(?:tell(?:ing)?|give|giving) (?:me|us)|let (?:me|us) know|"
+    r"provide|share|confirm|say(?! your name again\b)|state) "
+    + _IDENTITY.pattern
+)
 _CONNECT = re.compile(
     r"\b(?:connect(?:ing)? (?:you|this call|the call)|put you through|transfer (?:you|the call)|"
     r"before (?:i |we )?connect(?:ing)?|see if (?:\w+ ){1,4}(?:available|can (?:talk|take|answer)))\b"
@@ -130,7 +136,9 @@ _PURPOSE = re.compile(
 def _screening(words: str) -> str | None:
     if _ROLE_OPENING.match(words) or _SELF_DESCRIPTION.search(words) or _NAMED_ROLE.search(words):
         return "automated_assistant"
-    if re.search(r"\b(?:this call is being screened|i screen calls|im screening (?:calls|this call))\b",
+    if re.search(r"\b(?:assistant|service|system) is (?:currently )?screening (?:your|this|the) call\b", words):
+        return "automated_assistant"
+    if re.search(r"\b(?:(?:this|your) call is being screened|i screen calls|im screening (?:calls|this call))\b",
                  words):
         return "screener_phrase"
     identity = _IDENTITY.search(words)
@@ -157,6 +165,7 @@ _MESSAGE = re.compile(
     r"(?:^(?:you (?:can|may) |then )?|\bplease |\bkindly )(?:leave|record) (?:me |us )?"
     r"(?:(?:a|your) (?:(?:short|brief|voice) )?message|"
     r"your (?:name (?:and )?)?(?:phone |telephone |callback )?number)\b"
+    r"(?! for (?:my|our) )"
 )
 _MAILBOX = re.compile(
     r"\b(?:(?:reached|forwarded to|sent to) (?:the |my |a |\w+s )?(?:voice ?mail(?:box)?|mailbox)|"
@@ -181,35 +190,41 @@ _UNAVAILABLE = re.compile(
 )
 
 
+# Remove only the action being discussed. In particular, an imperative
+# "do not leave ..." has no first-person subject, and cannot erase a
+# mailbox announcement elsewhere in the turn.
 _REPORTED_ACTION = re.compile(
-    r"\b(?:didnt|did not|couldnt|never|tried to|dont|do not) (?:leave|record)\b"
+    r"\b(?:(?:i|we) (?:already )?(?:left|recorded)|"
+    r"(?:(?:i|we) (?:dont|do not|never|want to|need to)|(?:didnt|did not|couldnt|tried to)|"
+    r"(?:why )?would (?:i|we)) (?:leave|record)(?: anything or (?:leave|record))?)"
+    r"(?: (?:a|your|the) (?:short |brief |voice )?message)?"
+    r"(?: (?:at|after) the (?:sound of the )?(?:tone|beep))?\b"
 )
 _CONVERSATION = re.compile(
-    r"\b(?:i (?:know|remember|heard|read|got|checked)|(?:could|can|would) you please|"
-    r"(?:your|my|our) (?:assistant|messages?|voice ?mail|answering machine))\b"
+    r"\b(?:(?:i|we) (?:already )?(?:heard|read|got|checked) (?:your|my|our|the) (?:messages?|voice ?mail)|"
+    r"(?:i|we) (?:know|remember) your name(?: and why (?:youre|you are) calling)?|"
+    r"(?:my|our|your) assistant (?:called|sent|left|told|gave))\b"
 )
 
 
 def _mailbox(text: str, words: str) -> bool:
-    # A reported or negated action can include a quoted beep instruction.
-    if _REPORTED_ACTION.search(words):
-        return False
     # A missed-call apology is a weak cue. Only use it as a complete
     # opening, never as one clause of a caller's longer reply.
     if re.fullmatch(_GREETING + r"(?:sorry )?(?:i|we) missed your call", words):
         return True
-    if _MAILBOX.search(words) or _UNAVAILABLE.fullmatch(words):
+    if _MAILBOX.search(_REPORTED_ACTION.sub(" ", words)) or _UNAVAILABLE.fullmatch(words):
         return True
     if re.fullmatch(
         _GREETING + r"(?:sorry )?(?:im |i am |were |we are )?(?:currently )?"
         r"away from (?:my|the|our) (?:desk|phone|office)(?: right now| at the moment)?", words
     ):
         return True
-    if _MESSAGE.search(words) and not re.search(r"\b(?:can|could|would) you please\b", words):
+    if _MESSAGE.search(words):
         return True
     for clause in re.split(r"[.!?,;:]", text):
         phrase = _normalize(clause)
-        if _MESSAGE.match(phrase):
+        # Punctuation can separate a reported action from a new instruction.
+        if _MESSAGE.match(phrase) or _MAILBOX.match(phrase):
             return True
         if words.endswith(phrase) and _UNAVAILABLE.fullmatch(phrase):
             return True
@@ -251,6 +266,8 @@ def _cue(text: str, words: str) -> tuple[_Label, str] | None:
         return "screener", screen
     if _mailbox(text, words):
         return "voicemail", "voicemail_phrase"
+    if _POLITE_IDENTITY.search(words):
+        return "uncertain", "caller_identification"
     if _CALL_MANAGEMENT.search(words):
         return "uncertain", "call_management"
     offer = _HELP.search(words)
@@ -274,17 +291,20 @@ def _cue(text: str, words: str) -> tuple[_Label, str] | None:
 
 def _machine_evidence(words: str) -> tuple[tuple[_Label, str] | None, bool]:
     """Only consulted for uncued text. Weaker matches can veto a pickup."""
-    if _REPORTED_ACTION.search(words) or _CONVERSATION.search(words):
-        return None, False
-    label, margin = machine_hint(words)
-    if label and margin >= _MACHINE_MARGIN:
-        return (label, "text_classifier"), True
+    words = " ".join(_CONVERSATION.sub(" ", _REPORTED_ACTION.sub(" ", words)).split())
+    hint = machine_hint(words)
+    if hint.label and hint.label_margin >= _MACHINE_MARGIN:
+        return (hint.label, "text_classifier"), True
+    if hint.risk_margin >= _MACHINE_MARGIN:
+        # Strong evidence against a human can contradict an earlier pickup
+        # even if the two machine classes are too close to choose.
+        return ("uncertain", "possible_machine"), True
     risk = re.search(
         r"\b(?:voice ?mail|mailbox|answering machine|recording|automated|unavailable|assistant|call screening|"
-        r"leave (?:a|your) message|(?:im|i am|were|we are) away|away from|"
+        r"(?:leave|record) (?:a|your) message|(?:im|i am|were|we are) away|away from|"
         r"out of the office|closed (?:until|for))\b", words
     )
-    return None, margin >= _CAUTION_MARGIN or risk is not None
+    return None, hint.risk_margin >= _CAUTION_MARGIN or risk is not None
 
 
 class Session:

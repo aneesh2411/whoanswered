@@ -49,6 +49,12 @@ t_ms, reason)` replaces the last. Start at provisional `uncertain` at 0 ms.
 * A request for identity or purpose before connecting, or so the recipient
   can decide whether to answer, takes priority over wording about a beep.
   Asking for a number to return the call can still indicate voicemail.
+* V2 reports `screener` when an assistant announces that it is screening
+  this call. A polite request like “Could you tell me who's calling?” alone
+  yields `uncertain`. The direct question “Who's calling?” remains a human cue.
+* A polite request to leave a message can indicate voicemail. A request to
+  relay a message for someone else is ambiguous. A warning against leaving
+  a message does not cancel an explicit full-mailbox announcement.
 * An automated assistant's self-introduction sets the context for later generic
   offers of help, including prefaced offers and those after uncued filler.
   V2 rebuilds this context from the surviving turns on every revision. A named
@@ -74,11 +80,17 @@ class, including recordings that start conversationally. The model uses binary
 term counts, add-one smoothing, equal priors and a 0.2 weight for character
 features. It never trains on caller text.
 
-A machine label needs a log-score lead of at least 4.5 over both alternatives.
-A lead of 2.75 or more or weak machine wording can block a pickup without
-selecting a machine. These margins are heuristics, not probabilities.
-Reported or negated actions and some conversational mentions bypass the model.
-A human score alone cannot identify a pickup.
+V2 discounts specific reports of past or personal actions, such as “I checked
+my voicemail”, while retaining other instructions in the same turn. Possessives
+and polite wording alone do not exempt a turn from scoring.
+
+A machine label needs a log-score lead of at least 4.5 over **both** alternatives.
+To decide whether a human pickup is safe, V2 uses
+`max(voicemail, screener) - human`. A lead of 2.75 or more blocks a pause-based
+pickup even when the machine scores tie. Weak machine wording can also block it.
+At 4.5 or more above human, an ambiguous split between the machines produces an
+explicit `uncertain` cue that can supersede an earlier introduction. These
+thresholds are heuristics. A human score alone cannot identify a pickup.
 
 With no surviving phrase cue or machine warning, V2 reports provisional
 `human` when **all** of the following hold.
@@ -138,25 +150,28 @@ turn, quiet elsewhere and final text at the turn end. Timing is scripted.
 The audio proxy does not reproduce the spoken words or real ASR errors.
 
 The [60-case test split](../fixtures/pickups/test.jsonl) was authored and
-hash-pinned before tuning. Development used a separate 36-case dev split
-and the existing regression tests. The detector, training file and evaluator
-were fixed before scoring the test split. No tuning followed those results.
-The same author wrote the synthetic sets. This is a small internal check.
+hash-pinned before the original pickup work. The same author wrote the synthetic
+sets. The review follow-up came **after** the first test run at `c71b2a6`.
+Development used review examples, regression tests and the separate 36-case
+dev split. The detector was fixed before rerunning the unchanged test split.
+There was no tuning on the test split. Since these cases had already been
+scored, the rerun measures changes on previously seen data.
 
-| Test class | Right before | Uncertain before | Wrong before | Right after | Uncertain after | Wrong after |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Human | 3 | 17 | 0 | 17 | 3 | 0 |
-| Voicemail | 3 | 15 | 2 | 5 | 12 | 3 |
-| Screener | 2 | 16 | 2 | 12 | 6 | 2 |
-| Total | 8 | 48 | 4 | 34 | 21 | 5 |
+Each cell gives **right / uncertain / wrong** at the same 5-second deadline.
 
-Both runs used the same scripts and deadline. Before is V2 at `9f09c4c`.
-Humans labeled machine stayed at **0/20**. Machines labeled human rose from
-**3/40 to 4/40**. The new run called three mailboxes and one screener human,
-and called another screener voicemail. Three of the four false human labels
-came from the pause rule. One followed a name introduction. Voicemail remains
-weak, with 12 abstentions out of 20. The dev split had 12/12, 10/12 and 10/12
-correct respectively, with four abstentions and no wrong labels.
+| Test class | Before pickups (`9f09c4c`) | First pickup run (`c71b2a6`) | Review follow-up |
+| --- | ---: | ---: | ---: |
+| Human | 3 / 17 / 0 | 17 / 3 / 0 | 16 / 4 / 0 |
+| Voicemail | 3 / 15 / 2 | 5 / 12 / 3 | 6 / 13 / 1 |
+| Screener | 2 / 16 / 2 | 12 / 6 / 2 | 12 / 6 / 2 |
+| Total | 8 / 48 / 4 | 34 / 21 / 5 | 34 / 23 / 3 |
+
+Humans labeled machine stayed at **0/20** across all three runs. Machines labeled
+human went from **3/40** to **4/40** to **2/40**. In the rerun, the pause rule
+still called one mailbox and one screener human. A second screener was labeled
+voicemail. One fewer human was recognized and voicemail still had 13 abstentions.
+The dev split had 12/12, 10/12 and 10/12 correct respectively, with four
+abstentions and no wrong labels.
 
 ## Reproduce the 30 v4 cases at 2,000 ms
 
@@ -171,7 +186,7 @@ annotations stay with the scorer.
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | V1 audio | 0.209 | 12/30 | 1/11 | never | never | 720 ms (12) | 21/30 | 13/19 |
 | Transcript cues | 0.389 | 11/30 | 2/11 | 2,000 ms | never | 700 ms (17) | 14/30 | 5/19 |
-| Revisable v2 | 0.892 | 0/30 | 10/11 | 1,490 ms | 1,000 ms | 2,000 ms (30) | 4/30 | 0/19 |
+| Revisable v2 | 0.911 | 0/30 | 10/11 | 1,490 ms | 1,000 ms | 2,000 ms (30) | 3/30 | 0/19 |
 
 **V2's 0/30 premature commitments mostly reflect its wait policy.** It committed
 29 times at cutoff. Only the beep led to an earlier commitment (1,480 ms).
@@ -191,7 +206,7 @@ commitment or the scoring deadline. A withdrawal back to uncertainty counts at
 withdrawal. Misses rank at infinity and appear by ID in the JSON.
 
 The original v4 cases had no held-out split. Their inputs and expected labels
-are unchanged. Macro-F1 fell from 0.923 to 0.892. The model recognized
-`indirect-mailbox`, but the pause rule called `bare-hello`, `bare-question`
-and `bare-wait` human where v4 expects uncertainty. V2 still kept `screener`
-on `screen-informal-pickup`.
+are unchanged. Macro-F1 rose from 0.892 at `c71b2a6` to 0.911. The new risk
+calculation kept `bare-question` uncertain. V2 still called `bare-hello` and
+`bare-wait` human where v4 expects uncertainty, and kept `screener` on
+`screen-informal-pickup`.
