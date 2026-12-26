@@ -358,3 +358,110 @@ class RevisablePhraseTest(unittest.TestCase):
 
     def test_no_decision_from_vague_openings(self):
         self.check_openings("uncertain", "I'm sorry.", "Hi there.", "One second.", "Not speaking.")
+
+    def test_returning_a_call_vs_mailbox_apology(self):
+        self.check_openings(
+            "human",
+            "Hi, sorry I missed your call, what's up?",
+            "Sorry we missed your call. I'm calling you back now.",
+            "I missed your call earlier. Can you hear me?",
+        )
+        self.check_openings(
+            "voicemail",
+            "Sorry we missed your call.",
+            "Sorry I missed your call. Please record a short message.",
+        )
+
+    def test_name_requires_evidence_beyond_an_introductory_verb(self):
+        self.check_openings(
+            "uncertain",
+            "Hi, this is voicemail.",
+            "Hello, I'm away.",
+            "Hi, I am out of the office.",
+            "Hello, this is the answering service.",
+            "Hi, I'm unavailable until Monday.",
+            "This is temporary.",
+        )
+        self.check_openings("human", "Hi, this is Jun.", "Hello, I'm Priya.", "Orla speaking.")
+
+    def test_assistant_context_across_fillers_and_prefaced_offers(self):
+        for filler in ((), ("Thanks for calling.",), ("Just a second.", "Thank you.")):
+            for offer in ("Sure, how can I help you today?", "How may I assist?",
+                          "Of course, can I help you?", "What can I do for you?"):
+                with self.subTest(filler=filler, offer=offer):
+                    s = V2Detector().start()
+                    s.feed_transcript("I'm your digital receptionist.", t_ms=100, final=True)
+                    for i, text in enumerate((*filler, offer), 1):
+                        s.feed_transcript(text, t_ms=100 + i * 100, final=True)
+                        self.assertEqual(s.decision().label, "screener")
+                    self.assertEqual(s.finalize(1900).label, "screener")
+        self.check_openings("human", "Sure, how can I help you today?", "Of course, can I help you?")
+
+    def test_assistant_context_ends_with_handoff_or_retraction(self):
+        for handoff in ("Lee speaking.", "Hi, this is Ada. How can I help?", "Can you hear me?"):
+            with self.subTest(handoff=handoff):
+                s = V2Detector().start()
+                s.feed_transcript("I'm a virtual assistant.", t_ms=100, final=True)
+                s.feed_transcript("Thanks for calling.", t_ms=200, final=True)
+                s.feed_transcript("Sure, how can I help?", t_ms=300, final=True)
+                s.feed_transcript(handoff, t_ms=500, final=True)
+                self.assertEqual(s.decision().label, "human")
+                self.assertEqual(s.finalize(2000).label, "human")
+
+        s = V2Detector().start()
+        s.feed_transcript("This is the AI receptionist.", t_ms=100, final=True, utterance_id="a", revision=1)
+        s.feed_transcript("Thank you for waiting.", t_ms=200, final=True)
+        s.feed_transcript("Certainly, how may I assist?", t_ms=300, final=True)
+        self.assertEqual(s.decision().label, "screener")
+        s.feed_transcript("This is the service desk.", t_ms=400, final=True, utterance_id="a", revision=2)
+        self.assertEqual(s.finalize(2000).label, "human")
+
+    def test_affiliation_vs_automated_self_description(self):
+        self.check_openings(
+            "uncertain",
+            "Hi, I'm from the virtual assistant team.",
+            "I'm with the digital receptionist project.",
+            "I work on an AI assistant for schools.",
+        )
+        self.check_openings(
+            "screener", "Hi, I'm the virtual assistant.", "I'm Fern, your digital receptionist.",
+            "I'm Ray, a virtual assistant for the east office. How can I help?",
+        )
+
+    def test_system_status_vs_role_opening(self):
+        self.check_openings(
+            "uncertain",
+            "Hello, the automated system for billing is down.",
+            "The virtual assistant for our lab stopped responding.",
+            "Our automated attendant is under repair.",
+        )
+        self.check_openings(
+            "screener",
+            "Hello, this is the automated system for billing.",
+            "Virtual assistant answering calls for the lab. How can I help?",
+        )
+
+    def test_call_management_is_ambiguous_even_with_a_help_offer(self):
+        self.check_openings(
+            "uncertain",
+            "Hi, I help manage calls for Ravi. How may I help you?",
+            "I handle incoming calls on behalf of the clinic. Can I help you?",
+            "I'm answering calls for the garage. What can I do for you?",
+        )
+        self.check_openings(
+            "human",
+            "I manage bookings for the clinic. How may I help you?",
+            "Hi, I help with orders. Can I help you?",
+        )
+
+    def test_recipient_choice_vs_a_request_for_a_callback(self):
+        self.check_openings(
+            "screener",
+            "Give your name after the beep so they can decide whether to answer.",
+            "After the tone, tell me who you are so Jo can choose if she wants to take the call.",
+        )
+        self.check_openings(
+            "voicemail",
+            "Leave your name and number after the beep so I can call back.",
+            "After the tone, give your name so we can decide when to return your call.",
+        )

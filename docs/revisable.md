@@ -39,21 +39,23 @@ t_ms, reason)` replaces the last. Start at provisional `uncertain` at 0 ms.
 
 ### English phrase rules
 
-V2 checks for a screening role or a request for identity and purpose before
-looking for mailbox instructions. A request for a name before connecting
-takes priority over “after the beep”. An automated assistant's self-introduction
-also takes priority over a generic offer of help, even if that offer arrives
-as the next transcript. Revising the introduction or hearing a new speaker
-can change that result. A desk greeting with an offer of help can stand alone
-as human evidence.
-
-Other cues include short introductions, conversational replies, mailbox
-announcements, inability to answer the phone and directions to record a
-message. The rules look for instructions and call-related unavailability
-to avoid treating discussion of past messages or scheduling as voicemail.
-These are English phrase heuristics. They can miss paraphrases, mistake
-quoted instructions for prompts or miss a real handoff to someone offering
-help immediately after an assistant.
+* A request for identity or purpose before connecting, or so the recipient
+  can decide whether to answer, takes priority over wording about a beep.
+  Asking for a number to return the call can still indicate voicemail.
+* An automated assistant's self-introduction sets the context for later generic
+  offers of help, including prefaced offers and those after uncued filler.
+  V2 rebuilds this context from the surviving turns on every revision. A named
+  pickup, a separate conversational reply or a mailbox cue can supersede it.
+  Simply describing handling calls for someone else yields `uncertain`.
+  A team affiliation or a report about an automated system is insufficient
+  evidence of a screening role.
+* A name-only pickup requires a plausible capitalized name in a short
+  introduction. This conservative rule can miss names in lowercase ASR.
+  A missed-call apology alone can suggest voicemail. In a longer turn, V2
+  checks for conversational replies or recording instructions instead.
+* These English heuristics cannot identify a change of speaker directly.
+  They may miss a handoff when a real person offers help without introducing
+  themselves. Capitalization can also make an ordinary word look like a name.
 
 ### Audio and loss
 
@@ -123,6 +125,7 @@ withdrawal. Misses rank at infinity and appear by ID in the JSON.
 The phrase rules and tests were written together with no held-out split.
 The new synthetic wording and counterexamples in
 [the regression tests](../tests/test_revisable.py) are outside the 30 v4 cases.
-The v4 scores were unchanged after widening phrase coverage.
+The v4 scores were unchanged after both phrase revisions. The table does not
+measure generalization to the new wording or unseen calls.
 V2 kept `screener` on `screen-informal-pickup` and abstained on `indirect-mailbox`.
 Neither follow-up matched its limited phrase rules.

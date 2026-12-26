@@ -82,16 +82,26 @@ _ROLE = (
     r"(?:(?:virtual|automated|digital|ai|robotic|computerized)(?: powered)? (?:phone |call |voice |call screening )?"
     r"|(?:call )?screening )(?:assistant|receptionist|agent|attendant|system)\b"
 )
-# ASR may omit the comma in "I'm Rae, your digital assistant". Limit
-# optional names to the position before a determiner, excluding verbs
-# such as "using" and "testing" that would turn a mention into a role.
+# A role opening needs evidence that it describes the speaker. For example,
+# "for billing" alone can just modify the subject of a status report.
+_ROLE_CONTINUATION = r"(?:here|speaking|taking|screening|answering|handling|how|can i|may i)\b"
+_ROLE_OPENING = re.compile(
+    _GREETING + r"(?:its )?(?:(?:a|an|the) )?" + _ROLE + rf"(?=$| {_ROLE_CONTINUATION})"
+)
 _SELF_DESCRIPTION = re.compile(
     r"\b(?:im|i am|this is|my name is|youve reached|you have reached|youre (?:talking|speaking) (?:to|with)) "
-    r"(?:(?:a|an|the|your|\w+s) |(?!(?:\w+ing|not|about) )\w+ (?:a|an|the|your) )?" + _ROLE
+    r"(?:(?:a|an|the|your|\w+s) )?" + _ROLE
 )
-_ROLE_OPENING = re.compile(
-    _GREETING + r"(?:its )?(?:(?:a|an|the) )?" + _ROLE
-    + r"(?=$| (?:here|speaking|taking|screening|answering|handling|for|how|can|may)\b)"
+# Allow an appositive ("I'm Rae, your digital assistant") without requiring
+# ASR punctuation. Do not treat affiliations or activities as speaker names.
+_NAMED_ROLE = re.compile(
+    r"\b(?:im|i am|this is|my name is) (?!\w+ing |from |with |on |at |about |not )\w+ "
+    r"(?:a|an|the|your) " + _ROLE + rf"(?=$| for | {_ROLE_CONTINUATION})"
+)
+_CALL_MANAGEMENT = re.compile(
+    r"\b(?:(?:i|we) (?:help (?:to )?)?(?:manage|handle|answer|take)|"
+    r"(?:im|i am|we are) (?:managing|handling|answering|taking)) "
+    r"(?:(?:incoming|phone|all) )*calls (?:for|on behalf of)\b"
 )
 _IDENTITY = re.compile(
     r"\b(?:your (?:full |first )?name|introduce yourself|who(?:s| is) calling|who you are)\b"
@@ -100,6 +110,10 @@ _CONNECT = re.compile(
     r"\b(?:connect(?:ing)? (?:you|this call|the call)|put you through|transfer (?:you|the call)|"
     r"before (?:i |we )?connect(?:ing)?|see if (?:\w+ ){1,4}(?:available|can (?:talk|take|answer)))\b"
 )
+_RECIPIENT_CHOICE = re.compile(
+    r"\b(?:decide|choose|determine) (?:whether|if) (?:\w+ ){0,4}"
+    r"(?:answer|pick up|(?:take|accept) (?:this|the|your) call)\b"
+)
 _PURPOSE = re.compile(
     r"\b(?:why (?:youre|you are) calling|reason for (?:your |the |this )?call(?:ing)?|"
     r"what (?:this|(?:your|this|the) call) is (?:about|regarding)|purpose of (?:your|this|the) call)\b"
@@ -107,14 +121,14 @@ _PURPOSE = re.compile(
 
 
 def _screening(words: str) -> str | None:
-    if _ROLE_OPENING.match(words) or _SELF_DESCRIPTION.search(words):
+    if _ROLE_OPENING.match(words) or _SELF_DESCRIPTION.search(words) or _NAMED_ROLE.search(words):
         return "automated_assistant"
     if re.search(r"\b(?:this call is being screened|i screen calls|im screening (?:calls|this call))\b",
                  words):
         return "screener_phrase"
     identity = _IDENTITY.search(words)
     purpose = _PURPOSE.search(words)
-    if (identity or purpose) and _CONNECT.search(words):
+    if (identity or purpose) and (_CONNECT.search(words) or _RECIPIENT_CHOICE.search(words)):
         return "screening_before_connection"
     request = re.search(
         r"\b(?:say|state|record|provide|give|share|tell|please|may i|can i|whats|what is)\b", words
@@ -159,28 +173,50 @@ def _mailbox(text: str, words: str) -> bool:
     # A reported or negated action can include a quoted beep instruction.
     if re.search(r"\b(?:didnt|did not|couldnt|never|tried to) (?:leave|record)\b", words):
         return False
+    # A missed-call apology is a weak cue. Only use it as a complete
+    # opening, never as one clause of a caller's longer reply.
+    if re.fullmatch(_GREETING + r"(?:sorry )?(?:i|we) missed your call", words):
+        return True
     if _MAILBOX.search(words) or _UNAVAILABLE.fullmatch(words):
         return True
     if _MESSAGE.search(words) and not re.search(r"\b(?:can|could|would) you please\b", words):
         return True
     for clause in re.split(r"[.!?,;:]", text):
         phrase = _normalize(clause)
-        if _MESSAGE.match(phrase) or re.fullmatch(r"(?:sorry )?(?:i|we) missed your call", phrase):
+        if _MESSAGE.match(phrase):
             return True
         if words.endswith(phrase) and _UNAVAILABLE.fullmatch(phrase):
             return True
     return False
 
 
-_HELP = r"(?:how (?:can|may) i (?:help|assist)(?: you)?|(?:can|may) i (?:help|assist) you)"
+_HELP = re.compile(
+    r"\b(?:how (?:can|may) i (?:help|assist|be of assistance)|(?:can|may) i (?:help|assist) you|"
+    r"what can i do for you)\b"
+)
 _REPLY = re.compile(
     r"\b(?:can you hear me|i can hear you|im listening|i can talk|thats me|youve got me|"
-    r"(?:who is|whos|who may i ask is) calling|who am i speaking (?:to|with)|what can i do for you|whats up)\b"
+    r"(?:im|i am|were|we are) (?:calling (?:you )?back|returning your call)|"
+    r"(?:who is|whos|who may i ask is) calling|who am i speaking (?:to|with)|whats up)\b"
 )
 _INTRO = re.compile(
     _GREETING + r"(?:(?:this is|im|i am|its) ([a-z]+)(?: speaking)?|([a-z]+) (?:speaking|here))"
 )
-_NON_NAMES = {"a", "an", "the", "not", "it", "busy", "unavailable", "sorry", "still", "nobody"}
+_NON_NAMES = {
+    "a", "an", "the", "not", "it", "busy", "unavailable", "sorry", "still", "nobody",
+    "away", "out", "offline", "closed", "voicemail", "mailbox", "recording", "assistant",
+}
+
+
+def _named_intro(text: str, words: str) -> bool:
+    # Check original casing only in the name slot. Lowercased ASR can lose
+    # this evidence, which is safer than accepting an arbitrary predicate.
+    intro = _INTRO.fullmatch(words)
+    if not intro:
+        return False
+    group = 1 if intro[1] else 2
+    index = words[:intro.start(group)].count(" ")
+    return intro[group] not in _NON_NAMES and _WORD.findall(text)[index].istitle()
 
 
 def _cue(text: str, words: str) -> tuple[_Label, str] | None:
@@ -189,18 +225,20 @@ def _cue(text: str, words: str) -> tuple[_Label, str] | None:
         return "screener", screen
     if _mailbox(text, words):
         return "voicemail", "voicemail_phrase"
-    if re.fullmatch(_GREETING + _HELP + r"(?: today)?", words):
-        return "human", "offer_to_help"
-    intro = _INTRO.fullmatch(words)
-    if intro:
-        if (intro[1] or intro[2]) in _NON_NAMES:
-            return None
+    if _CALL_MANAGEMENT.search(words):
+        return "uncertain", "call_management"
+    offer = _HELP.search(words)
+    # A named handoff can accompany an offer of help in the same turn.
+    intro = words[:offer.start()].strip() if offer else words
+    if _named_intro(text, intro):
         return "human", "greeting_with_name"
-    # Keep the original greeting patterns, but only after checking context.
+    if offer:
+        return "human", "offer_to_help"
+    # The legacy name rule would accept any word following "this is".
     cue = _transcript_cue(text)
-    if cue is not None and cue[0] == "human":
+    if cue is not None and cue[1] == "greeting_with_question":
         return cue
-    if (re.search(r"\b" + _HELP + r"\b", words) or _REPLY.search(words)
+    if (_REPLY.search(words)
             or re.fullmatch(_GREETING + r"(?:go ahead|speaking|im here|this is me|can i take a message)", words)):
         return "human", "conversational_reply"
     if words.startswith(("youve reached ", "you have reached ")):
@@ -238,24 +276,37 @@ class Session:
         self._decision = Decision(label, "committed" if commit else "provisional", t_ms, reason)
         return self._decision
 
+    def _effective_turns(self) -> list[_Utterance]:
+        # Rebuild the context from surviving revisions. Uncued filler does
+        # not identify a new speaker, and an offer alone cannot prove handoff.
+        turns = []
+        assistant = False
+        for turn in self._utterances.values():
+            if not turn.has_words:
+                continue
+            if turn.cue:
+                label, reason = turn.cue
+                if assistant and reason == "offer_to_help":
+                    continue
+                if reason in ("automated_assistant", "call_management"):
+                    assistant = True
+                elif label in ("human", "voicemail"):
+                    assistant = False
+            turns.append(turn)
+        return turns
+
     def _resolve(self, t_ms: int, *, cutoff: bool = False) -> Decision | None:
         # During loss or at cutoff, look past weak turns. A possible handoff
         # prevents us from reviving an earlier automated answer.
         pickup = False
         mailbox = False
         unconfirmed = False
-        turns = [turn for turn in self._utterances.values() if turn.has_words]
-        for i in reversed(range(len(turns))):
-            turn = turns[i]
+        turns = self._effective_turns()
+        for turn in reversed(turns):
             if turn.cue is None:
                 pickup |= turn.greeting
                 continue
             label, reason = turn.cue
-            # ASR can split an assistant's introduction and offer into two
-            # finals. Recheck adjacency after every revision, never latch it.
-            if (reason == "offer_to_help" and i > 0
-                    and turns[i - 1].cue == ("screener", "automated_assistant")):
-                continue
             if not cutoff and not self._lost:
                 return self._publish(label, reason, t_ms)
             if (not turn.final or reason == "possible_mailbox_intro"
