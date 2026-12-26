@@ -146,5 +146,11 @@ Neither output includes transcripts or hashes. All named outputs require new
 files in existing directories outside Git. The harness checks resolved paths
 and linked worktrees, rejects overwrites and requests owner-only file permissions
 on POSIX. Use trusted local directories and restrictive access controls.
-Keep stdout, logs, redirects and backups private too. The harness cannot control
-downstream pipes, filesystem synchronization or access to your machine.
+
+Prefer **`--report PATH`** for a guarded report on every platform. Direct shell
+redirection of stdout to a regular file is also checked on Linux with procfs
+and on macOS using Python's `fcntl.F_GETPATH`. The harness verifies the path identifies
+the open file before checking the Git location. On macOS an unavailable or
+failed lookup stops output. Other platforms may lack this redirect check.
+The shell can create or truncate a file before the harness runs. Pipes, logs,
+synchronization and backups are outside the harness's control.

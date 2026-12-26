@@ -1,11 +1,15 @@
 """Opt-in streaming decisions. See docs/revisable.md for the commitment rules."""
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
 from ._detector import _Label
+from ._greetings import (
+    availability_only, checks_availability, discussing_messages_or_plans, mailbox_greeting,
+    missed_call_tail,
+)
 from ._pickup import Model, load_model, machine_hint
 from .baseline import is_active_frame
 from .fixtures import FRAME_MS
@@ -48,6 +52,7 @@ class _Utterance:
     machine_risk: bool
     greeting: bool
     cue: tuple[_Label, str] | None
+    screening_part: Literal["identity", "availability"] | None
 
 
 _WORD = re.compile(r"\w+(?:['’]\w+)*")
@@ -116,7 +121,8 @@ _CALL_MANAGEMENT = re.compile(
     r"(?:(?:incoming|phone|all) )*calls (?:for|on behalf of)\b"
 )
 _IDENTITY = re.compile(
-    r"\b(?:your (?:full |first )?name|introduce yourself|who(?:s| is) calling|who you are)\b"
+    r"\b(?:your (?:full |first )?name|(?:introduce|identify) yourself|"
+    r"who(?:s| is| (?:may|should|can) i say is) (?:calling|speaking|on the line|this)|who you are)\b"
 )
 _POLITE_IDENTITY = re.compile(
     r"\b(?:(?:can|could|would|will) you (?:please |kindly )?|please |kindly )"
@@ -126,7 +132,7 @@ _POLITE_IDENTITY = re.compile(
 )
 _CONNECT = re.compile(
     r"\b(?:connect(?:ing)? (?:you|this call|the call)|put you through|transfer (?:you|the call)|"
-    r"before (?:i |we )?connect(?:ing)?|see if (?:\w+ ){1,4}(?:available|can (?:talk|take|answer)))\b"
+    r"before (?:i |we )?connect(?:ing)?)\b"
 )
 _RECIPIENT_CHOICE = re.compile(
     r"\b(?:decide|choose|determine) (?:whether|if) (?:\w+ ){0,4}"
@@ -138,6 +144,21 @@ _PURPOSE = re.compile(
 )
 
 
+def _asks_identity(words: str) -> bool:
+    return bool(_IDENTITY.search(words) and not re.search(
+        r"\b(?:know|remember|forgot|wrote down) (?:your (?:full |first )?name|who you are)\b", words
+    ))
+
+
+def _screening_part(words: str) -> Literal["identity", "availability"] | None:
+    """Only incomplete prompts may combine with the next turn."""
+    identity = _asks_identity(words)
+    checking = checks_availability(words)
+    if identity == checking or _MESSAGE.search(words):
+        return None
+    return "identity" if identity else "availability"
+
+
 def _screening(words: str) -> str | None:
     if _ROLE_OPENING.match(words) or _SELF_DESCRIPTION.search(words) or _NAMED_ROLE.search(words):
         return "automated_assistant"
@@ -146,8 +167,10 @@ def _screening(words: str) -> str | None:
     if re.search(r"\b(?:(?:this|your) call is being screened|i screen calls|im screening (?:calls|this call))\b",
                  words):
         return "screener_phrase"
-    identity = _IDENTITY.search(words)
+    identity = _asks_identity(words)
     purpose = _PURPOSE.search(words)
+    if (identity or purpose) and checks_availability(words):
+        return "screening_availability"
     if (identity or purpose) and (_CONNECT.search(words) or _RECIPIENT_CHOICE.search(words)):
         return "screening_before_connection"
     request = re.search(
@@ -158,7 +181,7 @@ def _screening(words: str) -> str | None:
     if re.search(
         r"(?:^|\bplease |\bkindly )(?:record|state|say) "
         r"(?:your (?:full )?name|who(?:s| is) calling|the reason for your call)\b"
-        r"(?! (?:and )?(?:your )?(?:phone |telephone |callback )?number)", words,
+        r"(?! (?:and )?(?:your |a )?(?:phone |telephone |callback )?number)", words,
     ):
         return "screener_phrase"
     return None
@@ -167,9 +190,9 @@ def _screening(words: str) -> str | None:
 # Limit message requests to instructions and unavailability to call context.
 # Both phrases occur in ordinary conversations about past calls and schedules.
 _MESSAGE = re.compile(
-    r"(?:^(?:you (?:can|may) |then )?|\bplease |\bkindly )(?:leave|record) (?:me |us )?"
+    r"(?:^(?:you (?:can|may) |then )?|\bplease |\bkindly )(?:just )?(?:leave|record) (?:me |us )?"
     r"(?:(?:a|your) (?:(?:short|brief|voice) )?message|"
-    r"your (?:name (?:and )?)?(?:phone |telephone |callback )?number)\b"
+    r"your (?:name (?:and )?(?:(?:your|a|the best) )?)?(?:phone |telephone |callback )?number)\b"
     r"(?! for (?:my|our) )"
 )
 _MAILBOX = re.compile(
@@ -217,7 +240,8 @@ def _mailbox(text: str, words: str) -> bool:
     # opening, never as one clause of a caller's longer reply.
     if re.fullmatch(_GREETING + r"(?:sorry )?(?:i|we) missed your call", words):
         return True
-    if _MAILBOX.search(_REPORTED_ACTION.sub(" ", words)) or _UNAVAILABLE.fullmatch(words):
+    unreported = _REPORTED_ACTION.sub(" ", words)
+    if mailbox_greeting(unreported) or _MAILBOX.search(unreported) or _UNAVAILABLE.fullmatch(words):
         return True
     if re.fullmatch(
         _GREETING + r"(?:sorry )?(?:im |i am |were |we are )?(?:currently )?"
@@ -275,6 +299,13 @@ def _cue(text: str, words: str) -> tuple[_Label, str] | None:
         return "uncertain", "caller_identification"
     if _CALL_MANAGEMENT.search(words):
         return "uncertain", "call_management"
+    if discussing_messages_or_plans(words):
+        return "human", "conversational_reply"
+    tail = missed_call_tail(words)
+    if tail is not None and not _REPLY.search(words):
+        if re.fullmatch(r"earlier|yesterday|last \w+", tail):
+            return "human", "conversational_reply"
+        return "uncertain", "possible_missed_call"
     offer = _HELP.search(words)
     # A named handoff can accompany an offer of help in the same turn.
     intro = words[:offer.start()].strip() if offer else words
@@ -351,6 +382,12 @@ class Session:
         for turn in self._utterances.values():
             if not turn.word_count and turn.cue is None:
                 continue
+            # ASR can put the identity request and availability check in
+            # adjacent turns. Recompute after revisions to either half.
+            if (turns and turn.screening_part and turns[-1].screening_part
+                    and turn.screening_part != turns[-1].screening_part):
+                turn = replace(turn, final=turn.final and turns[-1].final,
+                               cue=("screener", "screening_availability"), screening_part=None)
             if turn.cue:
                 label, reason = turn.cue
                 if assistant and reason == "offer_to_help":
@@ -367,6 +404,7 @@ class Session:
         # prevents us from reviving an earlier automated answer.
         pickup = False
         mailbox = False
+        screening = False
         unconfirmed = False
         turns = self._effective_turns()
         for turn in reversed(turns):
@@ -380,8 +418,11 @@ class Session:
                     or (self._lost and reason == "greeting_with_name")):
                 unconfirmed = True
                 pickup |= label == "human"
+                screening |= reason == "screening_availability"
                 mailbox |= label == "voicemail" and reason != "possible_mailbox_intro"
                 continue
+            if screening and label == "human":
+                return self._publish("uncertain", "possible_screening", t_ms, commit=cutoff)
             if mailbox and label == "human":
                 return self._publish("uncertain", "possible_mailbox", t_ms, commit=cutoff)
             if pickup and label != "human":
@@ -439,9 +480,17 @@ class Session:
         count = len(words.split()) if any(c.isalpha() for c in words) else 0
         risk = False
         if count and cue is None:
-            cue, risk = _machine_evidence(words, self._config._model)
+            # A bare availability check can score highly as a screener.
+            # Keep it as a fragment without displacing a confirmed mailbox.
+            if availability_only(words):
+                risk = True
+            else:
+                cue, risk = _machine_evidence(words, self._config._model)
+        machine = cue is not None and cue[0] in ("voicemail", "screener")
         greeting = words.partition(" ")[0] in ("hi", "hello", "hey", "yes")
-        self._utterances[key] = _Utterance(revision, is_final, count, risk, greeting, cue)
+        self._utterances[key] = _Utterance(
+            revision, is_final, count, risk, greeting, cue, None if machine else _screening_part(words),
+        )
         if utterance_id is None and is_final:
             self._anonymous = object()
         return self._resolve(t_ms)

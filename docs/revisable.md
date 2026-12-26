@@ -49,6 +49,20 @@ t_ms, reason)` replaces the last. Start at provisional `uncertain` at 0 ms.
 * A request for identity or purpose before connecting, or so the recipient
   can decide whether to answer, takes priority over wording about a beep.
   Asking for a number to return the call can still indicate voicemail.
+* An identity request paired with a promise to check the recipient's
+  availability indicates screening. V2 checks the same turn and adjacent
+  turns in either order. It recomputes pairs on revision and requires both
+  halves to be final to commit the combined cue. A turn already classified
+  as voicemail or screening cannot supply either half. An isolated promise
+  to check availability blocks a pause-based human pickup and leaves a
+  confirmed mailbox in place. A completed pair leaves room for a later
+  live pickup or mailbox.
+* V2 checks for personal absence announcements, business closures, busy
+  lines, carrier status messages, informal recording prompts and callback
+  instructions. A message instruction can replace a human-sounding
+  introduction. A conversation about an earlier message or a proposed
+  meeting can still indicate a person. English patterns cannot reliably
+  distinguish a live receptionist from a recorded announcement.
 * V2 reports `screener` when an assistant announces that it is screening
   this call. A polite request like “Could you tell me who's calling?” alone
   yields `uncertain`. The direct question “Who's calling?” remains a human cue.
@@ -64,8 +78,10 @@ t_ms, reason)` replaces the last. Start at provisional `uncertain` at 0 ms.
   evidence of a screening role.
 * A name-only pickup requires a plausible capitalized name in a short
   introduction. This conservative rule can miss names in lowercase ASR.
-  A missed-call apology alone can suggest voicemail. In a longer turn, V2
-  checks for conversational replies or recording instructions instead.
+  A missed-call apology ending in “this time” or “right now” can indicate
+  voicemail. A daypart like “this afternoon” is ambiguous and yields
+  `uncertain`. Explicit past reports such as “yesterday” and live replies
+  such as “I'm calling back” can still indicate a person.
 * These English heuristics cannot identify a change of speaker directly.
   They may miss a handoff when a real person offers help without introducing
   themselves. Capitalization can also make an ordinary word look like a name.
@@ -135,7 +151,7 @@ screener requests and mailbox instructions remain eligible before or after loss.
   final cue. Skip interims and weak “you've reached” introductions. Never restore
   a replaced revision. A later possible pickup (human cue or uncued greeting)
   blocks an older screener or mailbox. A later interim voicemail instruction
-  blocks an older human. Commit `uncertain` on those conflicts. Otherwise use
+  or an unconfirmed identity and availability pair blocks an older human. Commit `uncertain` on those conflicts. Otherwise use
   the eligible final cue, then the short pickup or healthy silence rule, then
   uncertainty. All commitments
   are immutable, including their time and reason.
@@ -172,6 +188,47 @@ still called one mailbox and one screener human. A second screener was labeled
 voicemail. One fewer human was recognized and voicemail still had 13 abstentions.
 The dev split had 12/12, 10/12 and 10/12 correct respectively, with four
 abstentions and no wrong labels.
+
+## Voicemail recall experiment at 5,000 ms
+
+Run `python -m fixtures.evaluate_pickups dev --suite voicemail` or
+`python -m fixtures.evaluate_pickups test --suite voicemail`. The
+[separate scripts](../fixtures/voicemail) use the same synthetic timing,
+activity proxy and scorer as the pickup experiment. Both runs used the
+packaged model. The baseline was `0f248db`, before the new greeting rules.
+
+I wrote and hash-pinned the new 60-call test split before development. I
+used a separate 45-call dev split and regression examples to tune the rules,
+then froze the detector before scoring either version on the test split.
+I did not tune on any test split. Both sets have the same author. One
+individual turn occurs in both, but no complete call repeats. No new turn
+exactly duplicates a packaged training phrase after case folding.
+
+Cells show **right / uncertain / wrong**. Dev scores reflect tuning on
+those examples. All numbers are synthetic only.
+
+| Class | Dev before | Dev after | Test before | Test after |
+| --- | ---: | ---: | ---: | ---: |
+| Human | 9 / 6 / 0 | 15 / 0 / 0 | 14 / 6 / 0 | 16 / 4 / 0 |
+| Voicemail | 9 / 10 / 1 | 20 / 0 / 0 | 8 / 10 / 2 | 11 / 8 / 1 |
+| Screener | 7 / 1 / 2 | 10 / 0 / 0 | 17 / 1 / 2 | 19 / 1 / 0 |
+| Total | 25 / 17 / 3 | 45 / 0 / 0 | 39 / 17 / 4 | 46 / 13 / 1 |
+
+On the new test, humans labeled machine stayed at **0/20** and machines
+labeled human fell from **3/40 to 0/40**. The classifier still called a
+mailbox asking for identity and contact details a screener. Eight mailbox
+abstentions included informal prompts, business closures and an instruction
+after a human-sounding opening. Four human replies and an automated
+receptionist also drew abstentions.
+
+The earlier pickup test above still scored **34 / 23 / 3**, including
+two machines labeled human and only **6/20** mailboxes correct. Its dev
+split now has 33 correct and three abstentions. The v4 report was unchanged.
+The review fixes for missed calls and adjacent turns came after the first
+voicemail test run at `faeca40`. Both test sets were rerun unchanged after
+freezing these fixes. Counts on both sets and the v4 report stayed the same.
+Neither test set was used for tuning. These small authored sets cannot
+establish real-call accuracy.
 
 ## Reproduce the 30 v4 cases at 2,000 ms
 

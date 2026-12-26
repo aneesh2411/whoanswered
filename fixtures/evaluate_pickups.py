@@ -37,12 +37,12 @@ def predict(detector, turns):
     return session.finalize(CUTOFF_MS)
 
 
-def evaluate(split):
+def evaluate(split, *, root=ROOT):
     detector = V2Detector()
     counts = {label: Counter(right=0, uncertain=0, wrong=0) for label in LABELS}
     human_as_machine = machine_as_human = 0
     cases = []
-    for line in (ROOT / f"{split}.jsonl").read_text(encoding="utf-8").splitlines():
+    for line in (root / f"{split}.jsonl").read_text(encoding="utf-8").splitlines():
         expected, *turns = json.loads(line)
         decision = predict(detector, turns)
         actual = decision.label
@@ -58,4 +58,6 @@ def evaluate(split):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("split", choices=("dev", "test"))
-    print(json.dumps(evaluate(parser.parse_args().split), indent=2))
+    parser.add_argument("--suite", choices=("pickups", "voicemail"), default="pickups")
+    args = parser.parse_args()
+    print(json.dumps(evaluate(args.split, root=ROOT.with_name(args.suite)), indent=2))

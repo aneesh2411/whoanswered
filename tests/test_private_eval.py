@@ -13,10 +13,10 @@ from unittest.mock import Mock, patch
 from whoanswered import V2Detector
 from whoanswered._pickup import model_file
 from whoanswered._private_calls import (
-    Prediction, read_jsonl, replay, split_calls, training_text,
+    InputError, Prediction, read_jsonl, replay, split_calls, training_text,
 )
 from whoanswered.fixtures import FRAME_BYTES, SILENT_FRAME
-from whoanswered.private_eval import main, paired, summarize
+from whoanswered.private_eval import _check_stdout, main, paired, summarize
 
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
@@ -245,7 +245,7 @@ class PrivateEvalTest(unittest.TestCase):
         self.cli("train", "--out", link, fail=True)
         self.assertFalse(link.exists())
 
-    @unittest.skipUnless(Path("/proc/self/fd").exists(), "requires procfs")
+    @unittest.skipUnless(sys.platform == "darwin" or Path("/proc/self/fd").exists(), "requires fd paths")
     def test_deleted_capture_file_still_accepts_aggregates(self):
         target = self.directory / "capture"
         with target.open("w+b") as stream:
@@ -259,7 +259,7 @@ class PrivateEvalTest(unittest.TestCase):
             stream.seek(0)
             self.assertEqual(json.load(stream)["dev"]["calls"], 6)
 
-    @unittest.skipUnless(Path("/proc/self/fd").exists(), "requires procfs")
+    @unittest.skipUnless(sys.platform == "darwin" or Path("/proc/self/fd").exists(), "requires fd paths")
     def test_report_redirected_directly_into_git_is_refused(self):
         repo = self.directory / "repo"
         subprocess.run(["git", "init", "-q", repo], check=True)
@@ -273,6 +273,28 @@ class PrivateEvalTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn(b"Git working tree", result.stderr)
         self.assertEqual(target.read_bytes(), b"")
+
+    def test_macos_stdout_path_must_match_the_open_file_and_be_outside_git(self):
+        repo = self.directory / "checkout"
+        repo.mkdir()
+        (repo / ".git").write_text("gitdir: elsewhere")
+        local = self.directory / "report"
+        inside = repo / "report"
+        fcntl = Mock()
+        with patch.object(sys, "platform", "darwin"), patch.dict(sys.modules, {"fcntl": fcntl}):
+            with local.open("wb") as stream:
+                fcntl.fcntl.return_value = os.fsencode(local).ljust(1024, b"\0")
+                _check_stdout(stream.fileno())
+                fcntl.fcntl.assert_called_once_with(stream.fileno(), fcntl.F_GETPATH, bytes(1024))
+            with inside.open("wb") as stream:
+                with self.assertRaisesRegex(InputError, "cannot verify"):
+                    _check_stdout(stream.fileno())  # Stale path still points outside Git.
+                fcntl.fcntl.return_value = os.fsencode(inside).ljust(1024, b"\0")
+                with self.assertRaisesRegex(InputError, "Git working tree"):
+                    _check_stdout(stream.fileno())
+                fcntl.fcntl.side_effect = OSError("lookup failed")
+                with self.assertRaises(OSError):
+                    _check_stdout(stream.fileno())
 
     def test_bad_rows_and_duplicate_ids_are_redacted(self):
         for changes in ({"label": "hidden-data"}, {"phone_hash": "hidden-data"},
