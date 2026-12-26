@@ -46,6 +46,23 @@ call.feed_transcript("Record your name for the host.", t_ms=450, is_final=True)
 print(call.decision().label)  # screener
 ```
 
+### Evaluate private calls offline
+
+**Private data, models, predictions and results must never go into this repo.**
+Run on your own machine with local files outside Git. The standard-library
+harness makes no network calls and prints aggregates by default. The following
+example uses only [invented calls](examples/private-calls.jsonl).
+
+```sh
+python -m whoanswered.private_eval score examples/private-calls.jsonl \
+  --dev-from 2026-02-01 --test-from 2026-03-01 --cutoffs 2000 5000
+```
+
+See [private evaluation](docs/private-eval.md) for the JSONL schema, grouped
+split, locked test, local training and paired comparisons. Without audio,
+activity timing comes from transcript intervals. These examples test the
+workflow and cannot establish real-call accuracy.
+
 ### Use it in your voice agent
 
 This synthetic greeting and pause exercise the same session API your agent
