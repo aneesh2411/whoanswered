@@ -1,11 +1,12 @@
 """Opt-in streaming decisions. See docs/revisable.md for the commitment rules."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Literal
 
 from ._detector import _Label
-from ._pickup import machine_hint
+from ._pickup import Model, load_model, machine_hint
 from .baseline import is_active_frame
 from .fixtures import FRAME_MS
 from .signals import ToneDetector, _transcript_cue
@@ -24,8 +25,12 @@ class V2Detector:
     echo_tail_ms: int = 300
     silence_ms: int = 1000
     gap_tolerance_ms: int = 40
+    model_path: str | Path | None = field(default=None, repr=False, kw_only=True)
+    _model: Model | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
+        if self.model_path is not None:
+            object.__setattr__(self, "_model", load_model(self.model_path))
         if self.gap_tolerance_ms < 0:
             raise ValueError("gap tolerance must be nonnegative")
         if self.echo_tail_ms < 0 or self.silence_ms <= 0:
@@ -289,10 +294,10 @@ def _cue(text: str, words: str) -> tuple[_Label, str] | None:
     return None
 
 
-def _machine_evidence(words: str) -> tuple[tuple[_Label, str] | None, bool]:
+def _machine_evidence(words: str, model: Model | None = None) -> tuple[tuple[_Label, str] | None, bool]:
     """Only consulted for uncued text. Weaker matches can veto a pickup."""
     words = " ".join(_CONVERSATION.sub(" ", _REPORTED_ACTION.sub(" ", words)).split())
-    hint = machine_hint(words)
+    hint = machine_hint(words, model)
     if hint.label and hint.label_margin >= _MACHINE_MARGIN:
         return (hint.label, "text_classifier"), True
     if hint.risk_margin >= _MACHINE_MARGIN:
@@ -434,7 +439,7 @@ class Session:
         count = len(words.split()) if any(c.isalpha() for c in words) else 0
         risk = False
         if count and cue is None:
-            cue, risk = _machine_evidence(words)
+            cue, risk = _machine_evidence(words, self._config._model)
         greeting = words.partition(" ")[0] in ("hi", "hello", "hey", "yes")
         self._utterances[key] = _Utterance(revision, is_final, count, risk, greeting, cue)
         if utterance_id is None and is_final:
