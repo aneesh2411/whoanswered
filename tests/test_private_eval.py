@@ -246,6 +246,20 @@ class PrivateEvalTest(unittest.TestCase):
         self.assertFalse(link.exists())
 
     @unittest.skipUnless(Path("/proc/self/fd").exists(), "requires procfs")
+    def test_deleted_capture_file_still_accepts_aggregates(self):
+        target = self.directory / "capture"
+        with target.open("w+b") as stream:
+            target.unlink()
+            result = subprocess.run(
+                [sys.executable, "-m", "whoanswered.private_eval", "split", self.calls,
+                 "--dev-from", DEV.isoformat(), "--test-from", TEST.isoformat()],
+                stdout=stream, stderr=subprocess.PIPE, cwd=EXAMPLES.parent,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            stream.seek(0)
+            self.assertEqual(json.load(stream)["dev"]["calls"], 6)
+
+    @unittest.skipUnless(Path("/proc/self/fd").exists(), "requires procfs")
     def test_report_redirected_directly_into_git_is_refused(self):
         repo = self.directory / "repo"
         subprocess.run(["git", "init", "-q", repo], check=True)

@@ -172,7 +172,13 @@ def main(argv=None) -> None:
         # Also catch direct shell redirection on systems exposing /proc.
         stdout = Path("/proc/self/fd/1")
         if stdout.is_file():
-            _check_location(stdout.resolve(strict=True))
+            try:
+                target = stdout.resolve(strict=True)
+            except FileNotFoundError:
+                # Capture tools can keep an unlinked temporary file open.
+                pass
+            else:
+                _check_location(target)
         if args.command == "score":
             if (args.split == "locked-test") != args.unlock_test:
                 raise InputError("locked scoring requires both --split locked-test and --unlock-test")
