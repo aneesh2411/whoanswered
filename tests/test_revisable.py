@@ -232,3 +232,129 @@ class RevisableTest(unittest.TestCase):
         self.assertEqual(first.finalize(2000).label, "uncertain")
         second.feed_event("call_completed", t_ms=160)
         self.assertEqual(second.finalize(2000).t_ms, 160)
+
+
+class RevisablePhraseTest(unittest.TestCase):
+    """Independently authored English openings and near misses."""
+
+    def check_openings(self, expected, *openings):
+        for text in openings:
+            with self.subTest(text=text):
+                s = V2Detector().start()
+                s.feed_transcript(text, t_ms=350, is_final=True)
+                self.assertEqual(s.decision().label, expected)
+                self.assertEqual(s.finalize(2000).label, expected)
+
+    def test_automated_role_overrides_a_conversational_question(self):
+        self.check_openings(
+            "screener",
+            "Hello there! Virtual assistant taking calls for the library. How may I assist?",
+            "I'm Nia's AI assistant. How can I help you this afternoon?",
+            "Hi, this is Finch, an automated receptionist. Can I help you?",
+            "You've reached the digital phone assistant for the workshop.",
+            "Good morning, I am your call screening assistant. Who's calling?",
+            "hi im olive your virtual assistant how can i help",
+            "My name is Kit. I'm a digital receptionist. How can I assist?",
+        )
+
+    def test_desk_pickup_and_mentions_of_an_assistant(self):
+        self.check_openings(
+            "human",
+            "West wing front desk, how can I help you?",
+            "How may I assist you today?",
+            "My virtual assistant is offline. Can I help you?",
+            "Hello, did you get through to my assistant?",
+            "I'm using a virtual assistant for notes. How can I help?",
+        )
+        self.check_openings(
+            "uncertain",
+            "Could you put your automated assistant back on?",
+            "I'm calling about the virtual assistant.",
+            "Our digital assistant takes care of appointments.",
+            "Your automated assistant sent me to the wrong desk.",
+            "A virtual assistant gave me that extension.",
+        )
+
+    def test_split_assistant_question_is_revisable(self):
+        for correction in (True, False):
+            s = V2Detector().start()
+            s.feed_transcript("This is the automated assistant.", t_ms=100,
+                              final=True, utterance_id="intro", revision=1)
+            s.feed_transcript("How can I help?", t_ms=350, final=True)
+            self.assertEqual(s.decision().label, "screener")
+            if correction:
+                s.feed_transcript("This is the book desk.", t_ms=440,
+                                  final=True, utterance_id="intro", revision=2)
+                self.assertEqual(s.decision().label, "human")
+            else:
+                s.feed_transcript("Pia speaking.", t_ms=560, final=True)
+            self.assertEqual(s.finalize(1800).label, "human")
+
+    def test_screening_identity_and_connection_take_priority_over_beep(self):
+        self.check_openings(
+            "screener",
+            "After the beep, give your full name before I put you through.",
+            "Tell me who you are and what this call is about.",
+            "May I have your name and the purpose of your call?",
+            "Introduce yourself so I can see if Mae is available.",
+            "Please state your name before I connect this call.",
+            "Please say who is calling.",
+            "Kindly state the reason for your call.",
+        )
+
+    def test_conversational_pickups(self):
+        self.check_openings(
+            "human",
+            "This is Inez speaking.",
+            "Good evening, Ravi here.",
+            "Jo speaking!",
+            "Speaking.",
+            "Yes, go ahead.",
+            "May I ask who's calling?",
+            "Who am I speaking with?",
+            "That's me, what do you need?",
+            "I can hear you just fine.",
+        )
+
+    def test_mailbox_variants(self):
+        self.check_openings(
+            "voicemail",
+            "The subscriber you called is currently unavailable.",
+            "We can't get to the phone right now.",
+            "Sorry I missed your call.",
+            "You've reached the voicemail of the ceramics studio.",
+            "My mailbox is full.",
+            "Please leave me a brief message.",
+            "You've reached Dana, I'm not available at the moment.",
+            "Leave your name, number and a good time to call.",
+            "hi you have reached theo please leave a voice message",
+            "Kindly record your name and number at the tone.",
+            "Leave your callback number and I'll return your call.",
+        )
+
+    def test_conversation_about_messages_or_schedules_is_not_an_instruction(self):
+        for text in (
+            "I didn't leave a message about the bus.",
+            "I tried to leave your message with the host.",
+            "I didn't record anything or leave a message.",
+            "I never left a note and didn't leave a message after the beep.",
+            "Could you please leave a message for my cousin?",
+            "I know your name and why you're calling.",
+            "Why would I leave a message?",
+            "I am not available Friday morning.",
+            "I'm not available for a meeting until noon.",
+            "Those seats are not available.",
+            "Are you calling about my voicemail?",
+            "Would you say your name again? I missed it.",
+        ):
+            with self.subTest(text=text):
+                alone = V2Detector().start()
+                alone.feed_transcript(text, t_ms=200, final=True)
+                self.assertIn(alone.finalize(2000).label, ("human", "uncertain"))
+                s = V2Detector().start()
+                s.feed_transcript("This is Robin.", t_ms=200, final=True)
+                s.feed_transcript(text, t_ms=450, final=True)
+                self.assertEqual(s.finalize(2000).label, "human")
+
+    def test_no_decision_from_vague_openings(self):
+        self.check_openings("uncertain", "I'm sorry.", "Hi there.", "One second.", "Not speaking.")

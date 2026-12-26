@@ -37,6 +37,24 @@ t_ms, reason)` replaces the last. Start at provisional `uncertain` at 0 ms.
   shared human greeting context. Unknown prompts remove nothing. Echoes still
   advance the revision.
 
+### English phrase rules
+
+V2 checks for a screening role or a request for identity and purpose before
+looking for mailbox instructions. A request for a name before connecting
+takes priority over “after the beep”. An automated assistant's self-introduction
+also takes priority over a generic offer of help, even if that offer arrives
+as the next transcript. Revising the introduction or hearing a new speaker
+can change that result. A desk greeting with an offer of help can stand alone
+as human evidence.
+
+Other cues include short introductions, conversational replies, mailbox
+announcements, inability to answer the phone and directions to record a
+message. The rules look for instructions and call-related unavailability
+to avoid treating discussion of past messages or scheduling as voicemail.
+These are English phrase heuristics. They can miss paraphrases, mistake
+quoted instructions for prompts or miss a real handoff to someone offering
+help immediately after an assistant.
+
 ### Audio and loss
 
 Feed 160-byte 8 kHz mu-law frames via `feed_audio(frame, t_ms=..., stream_ok=True)`.
@@ -102,5 +120,9 @@ run, including provisional labels. If uncertainty never changed, use the explici
 commitment or the scoring deadline. A withdrawal back to uncertainty counts at
 withdrawal. Misses rank at infinity and appear by ID in the JSON.
 
+The phrase rules and tests were written together with no held-out split.
+The new synthetic wording and counterexamples in
+[the regression tests](../tests/test_revisable.py) are outside the 30 v4 cases.
+The v4 scores were unchanged after widening phrase coverage.
 V2 kept `screener` on `screen-informal-pickup` and abstained on `indirect-mailbox`.
 Neither follow-up matched its limited phrase rules.

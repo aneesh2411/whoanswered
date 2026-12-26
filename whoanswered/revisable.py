@@ -75,16 +75,133 @@ def _without_echo(text: str, prompts: list[str]) -> str:
                     if i not in echo)
 
 
+# A role must be part of the speaker's introduction. A reference to someone
+# else's assistant is not evidence about who answered.
+_GREETING = r"(?:(?:hi|hello|hey|yes|good morning|good afternoon|good evening)(?: there)? )?"
+_ROLE = (
+    r"(?:(?:virtual|automated|digital|ai|robotic|computerized)(?: powered)? (?:phone |call |voice |call screening )?"
+    r"|(?:call )?screening )(?:assistant|receptionist|agent|attendant|system)\b"
+)
+# ASR may omit the comma in "I'm Rae, your digital assistant". Limit
+# optional names to the position before a determiner, excluding verbs
+# such as "using" and "testing" that would turn a mention into a role.
+_SELF_DESCRIPTION = re.compile(
+    r"\b(?:im|i am|this is|my name is|youve reached|you have reached|youre (?:talking|speaking) (?:to|with)) "
+    r"(?:(?:a|an|the|your|\w+s) |(?!(?:\w+ing|not|about) )\w+ (?:a|an|the|your) )?" + _ROLE
+)
+_ROLE_OPENING = re.compile(
+    _GREETING + r"(?:its )?(?:(?:a|an|the) )?" + _ROLE
+    + r"(?=$| (?:here|speaking|taking|screening|answering|handling|for|how|can|may)\b)"
+)
+_IDENTITY = re.compile(
+    r"\b(?:your (?:full |first )?name|introduce yourself|who(?:s| is) calling|who you are)\b"
+)
+_CONNECT = re.compile(
+    r"\b(?:connect(?:ing)? (?:you|this call|the call)|put you through|transfer (?:you|the call)|"
+    r"before (?:i |we )?connect(?:ing)?|see if (?:\w+ ){1,4}(?:available|can (?:talk|take|answer)))\b"
+)
+_PURPOSE = re.compile(
+    r"\b(?:why (?:youre|you are) calling|reason for (?:your |the |this )?call(?:ing)?|"
+    r"what (?:this|(?:your|this|the) call) is (?:about|regarding)|purpose of (?:your|this|the) call)\b"
+)
+
+
+def _screening(words: str) -> str | None:
+    if _ROLE_OPENING.match(words) or _SELF_DESCRIPTION.search(words):
+        return "automated_assistant"
+    if re.search(r"\b(?:this call is being screened|i screen calls|im screening (?:calls|this call))\b",
+                 words):
+        return "screener_phrase"
+    identity = _IDENTITY.search(words)
+    purpose = _PURPOSE.search(words)
+    if (identity or purpose) and _CONNECT.search(words):
+        return "screening_before_connection"
+    request = re.search(
+        r"\b(?:say|state|record|provide|give|share|tell|please|may i|can i|whats|what is)\b", words
+    )
+    if identity and request and (purpose or " and why " in words):
+        return "identity_and_purpose"
+    if re.search(
+        r"(?:^|\bplease |\bkindly )(?:record|state|say) "
+        r"(?:your (?:full )?name|who(?:s| is) calling|the reason for your call)\b"
+        r"(?! (?:and )?(?:your )?(?:phone |telephone |callback )?number)", words,
+    ):
+        return "screener_phrase"
+    return None
+
+
+# Limit message requests to instructions and unavailability to call context.
+# Both phrases occur in ordinary conversations about past calls and schedules.
+_MESSAGE = re.compile(
+    r"(?:^(?:you (?:can|may) |then )?|\bplease |\bkindly )(?:leave|record) (?:me |us )?"
+    r"(?:(?:a|your) (?:(?:short|brief|voice) )?message|"
+    r"your (?:name (?:and )?)?(?:phone |telephone |callback )?number)\b"
+)
+_MAILBOX = re.compile(
+    r"\b(?:(?:reached|forwarded to|sent to) (?:the |my |a |\w+s )?(?:voice ?mail(?:box)?|mailbox)|"
+    r"(?:mailbox|voice ?mail) (?:is (?:full|not set up)|of)|"
+    r"forwarded to (?:an? )?(?:automatic |automated )?voice messag(?:e|ing) system|"
+    r"(?:no one|nobody) is (?:currently )?available to (?:take|answer) (?:your|this) call|"
+    r"(?:at|after) the (?:sound of the )?(?:tone|beep)|"
+    r"(?:cant|cannot|unable to) (?:take|answer|receive) (?:your |this )?calls?|"
+    r"(?:cant|cannot|unable to) (?:get to|come to|answer|pick up) the phone|"
+    r"(?:cant|cannot|unable to) (?:answer|pick up) (?:right now|at the moment))\b"
+)
+_UNAVAILABLE = re.compile(
+    r"(?:sorry )?(?:im |i am |were |we are |"
+    r"(?:the )?(?:person|subscriber|number|party) (?:\w+ ){0,6}is )?"
+    r"(?:currently )?(?:not available|unavailable)(?: to (?:take|answer) (?:your |this )?call)?"
+    r"(?: right now| at (?:the|this) moment| at this time)?"
+)
+
+
+def _mailbox(text: str, words: str) -> bool:
+    # A reported or negated action can include a quoted beep instruction.
+    if re.search(r"\b(?:didnt|did not|couldnt|never|tried to) (?:leave|record)\b", words):
+        return False
+    if _MAILBOX.search(words) or _UNAVAILABLE.fullmatch(words):
+        return True
+    if _MESSAGE.search(words) and not re.search(r"\b(?:can|could|would) you please\b", words):
+        return True
+    for clause in re.split(r"[.!?,;:]", text):
+        phrase = _normalize(clause)
+        if _MESSAGE.match(phrase) or re.fullmatch(r"(?:sorry )?(?:i|we) missed your call", phrase):
+            return True
+        if words.endswith(phrase) and _UNAVAILABLE.fullmatch(phrase):
+            return True
+    return False
+
+
+_HELP = r"(?:how (?:can|may) i (?:help|assist)(?: you)?|(?:can|may) i (?:help|assist) you)"
+_REPLY = re.compile(
+    r"\b(?:can you hear me|i can hear you|im listening|i can talk|thats me|youve got me|"
+    r"(?:who is|whos|who may i ask is) calling|who am i speaking (?:to|with)|what can i do for you|whats up)\b"
+)
+_INTRO = re.compile(
+    _GREETING + r"(?:(?:this is|im|i am|its) ([a-z]+)(?: speaking)?|([a-z]+) (?:speaking|here))"
+)
+_NON_NAMES = {"a", "an", "the", "not", "it", "busy", "unavailable", "sorry", "still", "nobody"}
+
+
 def _cue(text: str, words: str) -> tuple[_Label, str] | None:
-    # A generic mailbox-style introduction is weaker than an instruction.
+    screen = _screening(words)
+    if screen:
+        return "screener", screen
+    if _mailbox(text, words):
+        return "voicemail", "voicemail_phrase"
+    if re.fullmatch(_GREETING + _HELP + r"(?: today)?", words):
+        return "human", "offer_to_help"
+    intro = _INTRO.fullmatch(words)
+    if intro:
+        if (intro[1] or intro[2]) in _NON_NAMES:
+            return None
+        return "human", "greeting_with_name"
+    # Keep the original greeting patterns, but only after checking context.
     cue = _transcript_cue(text)
-    if cue is not None:
+    if cue is not None and cue[0] == "human":
         return cue
-    if re.search(r"\b(?:say|tell me) your name and (?:why|the reason)\b", words):
-        return "screener", "identity_and_purpose"
-    if re.search(r"\b(?:record (?:a|your) message|after the beep|at the tone)\b", words):
-        return "voicemail", "recording_instruction"
-    if re.search(r"\b(?:how (?:can|may) i help|can you hear me|im listening|i can talk)\b", words):
+    if (re.search(r"\b" + _HELP + r"\b", words) or _REPLY.search(words)
+            or re.fullmatch(_GREETING + r"(?:go ahead|speaking|im here|this is me|can i take a message)", words)):
         return "human", "conversational_reply"
     if words.startswith(("youve reached ", "you have reached ")):
         return "voicemail", "possible_mailbox_intro"
@@ -127,11 +244,18 @@ class Session:
         pickup = False
         mailbox = False
         unconfirmed = False
-        for turn in reversed(self._utterances.values()):
+        turns = [turn for turn in self._utterances.values() if turn.has_words]
+        for i in reversed(range(len(turns))):
+            turn = turns[i]
             if turn.cue is None:
                 pickup |= turn.greeting
                 continue
             label, reason = turn.cue
+            # ASR can split an assistant's introduction and offer into two
+            # finals. Recheck adjacency after every revision, never latch it.
+            if (reason == "offer_to_help" and i > 0
+                    and turns[i - 1].cue == ("screener", "automated_assistant")):
+                continue
             if not cutoff and not self._lost:
                 return self._publish(label, reason, t_ms)
             if (not turn.final or reason == "possible_mailbox_intro"
@@ -150,8 +274,7 @@ class Session:
             return self._publish("uncertain", "stream_loss", t_ms, commit=cutoff)
         if unconfirmed:
             return self._publish("uncertain", "unconfirmed_cue", t_ms, commit=cutoff)
-        if (not self._heard_speech and self._quiet_ms >= self._config.silence_ms
-                and not any(u.has_words for u in self._utterances.values())):
+        if not self._heard_speech and self._quiet_ms >= self._config.silence_ms and not turns:
             return self._publish("silence", "healthy_silence", t_ms, commit=cutoff)
         return self._publish("uncertain", "insufficient_evidence", t_ms, commit=cutoff)
 
