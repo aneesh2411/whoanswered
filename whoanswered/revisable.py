@@ -6,7 +6,10 @@ from pathlib import Path
 from typing import Literal
 
 from ._detector import _Label
-from ._greetings import checks_availability, discussing_messages_or_plans, mailbox_greeting
+from ._greetings import (
+    availability_only, checks_availability, discussing_messages_or_plans, mailbox_greeting,
+    missed_call_tail,
+)
 from ._pickup import Model, load_model, machine_hint
 from .baseline import is_active_frame
 from .fixtures import FRAME_MS
@@ -298,6 +301,11 @@ def _cue(text: str, words: str) -> tuple[_Label, str] | None:
         return "uncertain", "call_management"
     if discussing_messages_or_plans(words):
         return "human", "conversational_reply"
+    tail = missed_call_tail(words)
+    if tail is not None and not _REPLY.search(words):
+        if re.fullmatch(r"earlier|yesterday|last \w+", tail):
+            return "human", "conversational_reply"
+        return "uncertain", "possible_missed_call"
     offer = _HELP.search(words)
     # A named handoff can accompany an offer of help in the same turn.
     intro = words[:offer.start()].strip() if offer else words
@@ -472,10 +480,16 @@ class Session:
         count = len(words.split()) if any(c.isalpha() for c in words) else 0
         risk = False
         if count and cue is None:
-            cue, risk = _machine_evidence(words, self._config._model)
+            # A bare availability check can score highly as a screener.
+            # Keep it as a fragment without displacing a confirmed mailbox.
+            if availability_only(words):
+                risk = True
+            else:
+                cue, risk = _machine_evidence(words, self._config._model)
+        machine = cue is not None and cue[0] in ("voicemail", "screener")
         greeting = words.partition(" ")[0] in ("hi", "hello", "hey", "yes")
         self._utterances[key] = _Utterance(
-            revision, is_final, count, risk, greeting, cue, _screening_part(words),
+            revision, is_final, count, risk, greeting, cue, None if machine else _screening_part(words),
         )
         if utterance_id is None and is_final:
             self._anonymous = object()

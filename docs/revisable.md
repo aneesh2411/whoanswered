@@ -52,8 +52,11 @@ t_ms, reason)` replaces the last. Start at provisional `uncertain` at 0 ms.
 * An identity request paired with a promise to check the recipient's
   availability indicates screening. V2 checks the same turn and adjacent
   turns in either order. It recomputes pairs on revision and requires both
-  halves to be final to commit the combined cue. A completed pair leaves
-  room for a subsequent live pickup or mailbox.
+  halves to be final to commit the combined cue. A turn already classified
+  as voicemail or screening cannot supply either half. An isolated promise
+  to check availability blocks a pause-based human pickup and leaves a
+  confirmed mailbox in place. A completed pair leaves room for a later
+  live pickup or mailbox.
 * V2 checks for personal absence announcements, business closures, busy
   lines, carrier status messages, informal recording prompts and callback
   instructions. A message instruction can replace a human-sounding
@@ -75,8 +78,10 @@ t_ms, reason)` replaces the last. Start at provisional `uncertain` at 0 ms.
   evidence of a screening role.
 * A name-only pickup requires a plausible capitalized name in a short
   introduction. This conservative rule can miss names in lowercase ASR.
-  A missed-call apology alone can suggest voicemail. In a longer turn, V2
-  checks for conversational replies or recording instructions instead.
+  A missed-call apology ending in “this time” or “right now” can indicate
+  voicemail. A daypart like “this afternoon” is ambiguous and yields
+  `uncertain`. Explicit past reports such as “yesterday” and live replies
+  such as “I'm calling back” can still indicate a person.
 * These English heuristics cannot identify a change of speaker directly.
   They may miss a handoff when a real person offers help without introducing
   themselves. Capitalization can also make an ordinary word look like a name.
@@ -219,7 +224,11 @@ receptionist also drew abstentions.
 The earlier pickup test above still scored **34 / 23 / 3**, including
 two machines labeled human and only **6/20** mailboxes correct. Its dev
 split now has 33 correct and three abstentions. The v4 report was unchanged.
-These small authored sets cannot establish real-call accuracy.
+The review fixes for missed calls and adjacent turns came after the first
+voicemail test run at `faeca40`. Both test sets were rerun unchanged after
+freezing these fixes. Counts on both sets and the v4 report stayed the same.
+Neither test set was used for tuning. These small authored sets cannot
+establish real-call accuracy.
 
 ## Reproduce the 30 v4 cases at 2,000 ms
 

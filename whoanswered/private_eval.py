@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import stat
 import sys
 from datetime import date
 from itertools import combinations
@@ -28,6 +29,37 @@ def _check_location(path: Path) -> None:
         if (parent.name == ".git" or marker.is_file() or marker.is_symlink()
                 or (marker.is_dir() and (os.access(marker, os.W_OK) or any(marker.iterdir())))):
             raise InputError("refusing output inside a Git working tree")
+
+
+def _check_stdout(fd: int = 1) -> None:
+    """Check direct redirects, skipping pipes, terminals and unlinked capture files."""
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink == 0:
+        return
+    if sys.platform == "darwin":
+        import fcntl
+
+        if not hasattr(fcntl, "F_GETPATH"):
+            raise InputError("cannot verify redirected stdout")
+        # Darwin's F_GETPATH writes a NUL-terminated path into a MAXPATHLEN buffer.
+        raw = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))
+        target = Path(os.fsdecode(raw.split(b"\0", 1)[0]))
+        if not target.is_absolute():
+            raise InputError("cannot verify redirected stdout")
+    else:
+        target = Path(f"/proc/self/fd/{fd}")
+        if not target.is_file():
+            return
+    try:
+        resolved = target.resolve(strict=True)
+        same_file = os.path.samestat(info, resolved.stat())
+    except FileNotFoundError:
+        if os.fstat(fd).st_nlink == 0:
+            return
+        raise
+    if not same_file:
+        raise InputError("cannot verify redirected stdout")
+    _check_location(resolved)
 
 
 def _destination(path: Path) -> Path:
@@ -169,16 +201,7 @@ def main(argv=None) -> None:
     parser = _parser()
     args = parser.parse_args(argv)
     try:
-        # Also catch direct shell redirection on systems exposing /proc.
-        stdout = Path("/proc/self/fd/1")
-        if stdout.is_file():
-            try:
-                target = stdout.resolve(strict=True)
-            except FileNotFoundError:
-                # Capture tools can keep an unlinked temporary file open.
-                pass
-            else:
-                _check_location(target)
+        _check_stdout()
         if args.command == "score":
             if (args.split == "locked-test") != args.unlock_test:
                 raise InputError("locked scoring requires both --split locked-test and --unlock-test")

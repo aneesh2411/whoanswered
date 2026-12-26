@@ -43,6 +43,68 @@ class GreetingTest(unittest.TestCase):
             "You know what to do with my keys, right?",
         )
 
+    def test_missed_calls_with_time_phrases_do_not_become_pickups(self):
+        self.check(
+            "voicemail",
+            "sorry i couldnt answer your call this time",
+            "Hello, we could not take your call at this moment.",
+            "Sorry I missed your call just now.",
+            "Sorry we could not pick up right now.",
+        )
+        self.check(
+            "uncertain",
+            "hi i couldnt pick up the phone this afternoon",
+            "We couldn't answer your call this morning.",
+            "Hi, I missed your call today.",
+            "Hello, I could not answer this evening.",
+        )
+        self.check(
+            "human",
+            "I could not take your call last night.",
+            "I missed your call yesterday.",
+            "We couldn't pick up the phone yesterday.",
+            "Sorry I couldn't answer your call this time. I'm calling back.",
+            "Hi, I missed your call this afternoon. What's up?",
+        )
+
+    def test_missed_call_replaces_an_intro_but_can_be_corrected(self):
+        call = V2Detector().start()
+        call.feed_transcript("This is Jay.", t_ms=420, final=True)
+        call.feed_transcript("I couldn't take your call this evening.", t_ms=1300,
+                             final=True, utterance_id="b", revision=1)
+        self.assertEqual(call.decision().label, "uncertain")
+        call.feed_transcript("I couldn't take your call yesterday.", t_ms=1600,
+                             final=True, utterance_id="b", revision=2)
+        self.assertEqual(call.finalize(5000).label, "human")
+
+    def test_machine_cues_never_supply_half_a_screening_prompt(self):
+        for first, second in (
+            ("Tell me who you are after the beep.", "Let me check if Arlo is available."),
+            ("Leave your name at the tone.", "Let me check his availability."),
+            ("Who's calling?", "I will check if Lea is available. I can't take your call."),
+            ("Let me check his availability.", "Please tell me who you are after the beep."),
+        ):
+            with self.subTest(first=first, second=second):
+                call = V2Detector().start()
+                call.feed_transcript(first, t_ms=500, final=True)
+                call.feed_transcript(second, t_ms=1600, final=True)
+                self.assertEqual(call.finalize(5000).label, "voicemail")
+
+        call = V2Detector().start()
+        call.feed_transcript("Please record your name.", t_ms=500, final=True)
+        call.feed_transcript("Let me check his availability.", t_ms=1600, final=True)
+        self.assertEqual(call.finalize(5000).reason, "screener_phrase")
+
+    def test_revising_a_machine_cue_allows_a_genuine_split_prompt(self):
+        call = V2Detector().start()
+        call.feed_transcript("Leave your name at the tone.", t_ms=200, final=True,
+                             utterance_id="identity", revision=1)
+        call.feed_transcript("I'll check if the director can talk.", t_ms=700, final=True)
+        self.assertEqual(call.decision().label, "voicemail")
+        call.feed_transcript("Who's calling?", t_ms=1000, final=True,
+                             utterance_id="identity", revision=2)
+        self.assertEqual(call.finalize(5000).reason, "screening_availability")
+
     def test_a_report_must_not_mask_new_machine_evidence(self):
         self.check(
             "voicemail",

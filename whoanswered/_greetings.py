@@ -21,6 +21,27 @@ def checks_availability(words: str) -> bool:
     return bool(_CHECK.search(words))
 
 
+def availability_only(words: str) -> bool:
+    """A promise alone needs an identity request to establish screening."""
+    return bool(_CHECK.fullmatch(words))
+
+
+# A time reference on a missed-call greeting is not necessarily a report
+# of a past conversation. Treat dayparts as ambiguous without a live reply.
+_CURRENT = r"(?:this time|(?:right|just) now|at (?:this moment|the moment|this time))"
+_MISSED_CALL = re.compile(
+    r"\b(?:i|we) (?:missed (?:your|the|this) call|"
+    r"(?:couldnt|could not|didnt|did not|wasnt able to|werent able to) "
+    r"(?:(?:pick up|answer|take) (?:your call|this call|the call|the phone)|"
+    rf"(?:pick up|answer)(?=$| (?:{_CURRENT}|this morning|this afternoon|this evening|today|tonight)\b)))\b"
+)
+
+
+def missed_call_tail(words: str) -> str | None:
+    match = _MISSED_CALL.search(words)
+    return words[match.end():].strip() if match else None
+
+
 # Require a dialed recipient or a mailbox status. Bare words like "busy",
 # "unavailable" and "closed" also occur in ordinary scheduling discussions.
 _CARRIER = re.compile(
@@ -81,6 +102,9 @@ _INSTRUCTION = re.compile(
 def mailbox_greeting(words: str) -> bool:
     if _CARRIER.search(words) or (_BUSINESS.search(words) and " but " not in words):
         return True
+    tail = missed_call_tail(words)
+    if tail and re.fullmatch(_CURRENT, tail):
+        return True
     if _AWAY.search(words) or _CASUAL.fullmatch(words):
         return True
     if _SIGNAL.search(words) and re.search(
@@ -98,8 +122,6 @@ _MESSAGE_REPORT = re.compile(
     r"(?:(?:me|us|my|your|our|a|the|that|this|any|both|voice) )*(?:messages?|voice ?mail)"
     r"(?: (?:earlier|yesterday|last|this|with|about|for|to)(?: \w+){0,4})?"
     r"|(?:i called (?:back )?and )?(?:it|my call|the call) went (?:straight )?to voice ?mail"
-    r"|(?:i|we) (?:couldnt|could not|didnt|did not) (?:answer|take|pick up) (?:the phone|your call) "
-    r"(?:earlier|yesterday|last \w+|this \w+)"
     r"|(?:can|could|may) i take (?:down )?a message(?: for \w+)?"
 )
 _SCHEDULE = re.compile(
