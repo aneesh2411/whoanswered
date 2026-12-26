@@ -87,9 +87,10 @@ class RevisablePackTest(unittest.TestCase):
             "barge-in": ["human"],
             "after-tail": ["human"],
             "unknown-prompt": ["human"],
-            "bare-hello": [],
-            "bare-question": [],
-            "bare-wait": [],
+            # Short pickup coverage has a cost on these authored abstentions.
+            "bare-hello": ["human"],
+            "bare-question": ["human"],
+            "bare-wait": ["human"],
             "broken-quiet": [],
             "missing": [],
         }.items():
@@ -150,10 +151,13 @@ class RevisablePackTest(unittest.TestCase):
         self.assertEqual(late["median_commit_ms"], 2000)
 
     def test_initial_uncertainty_has_no_zero_time_credit(self):
-        for name in ("bare-hello", "missing", "echo-tail", "broken-quiet"):
+        for name in ("missing", "echo-tail", "broken-quiet"):
             self.assertEqual(self.results[name]["stable_ms"], 2000)
+        for name in ("bare-hello", "bare-question", "bare-wait"):
+            self.assertEqual(self.results[name]["expected"], "uncertain")
+            self.assertIn(name, self.report["never_correct"])
         self.assertEqual(self.results["dropped-human"]["stable_ms"], 1020)
-        self.assertEqual(self.report["median_stable_correct_ms"], 1540)
+        self.assertEqual(self.report["median_stable_correct_ms"], 1490)
         self.assertEqual(self.report["decidable_latency"]["median_stable_correct_ms"], 1000)
 
     def test_commit_time_uses_actual_commitments(self):
@@ -172,6 +176,6 @@ class RevisablePackTest(unittest.TestCase):
 
     def test_misses_rank_last_and_are_listed(self):
         report = evaluate(V2Detector(), [c for c in self.cases
-                                       if c["id"] in ("quiet", "screen-pickup", "indirect-mailbox")])
-        self.assertEqual(report["never_correct"], ["indirect-mailbox"])
+                                       if c["id"] in ("quiet", "screen-pickup", "screen-informal-pickup")])
+        self.assertEqual(report["never_correct"], ["screen-informal-pickup"])
         self.assertEqual(report["median_stable_correct_ms"], 1780)

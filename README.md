@@ -10,7 +10,7 @@ What exists today: labeled synthetic call-opening scenarios (the public v1
 pack has 29), reference detectors that commit to human, voicemail, or call
 screener or abstain as uncertain, and a replay harness that scores any
 detector against the corpus. All audio and transcripts are authored
-synthetic signals; real ASR output and real phone audio are untested.
+synthetic signals. Real ASR and real phone audio are only lightly tested.
 
 Where this is going: a production detection package, a pip-installable
 detector a voice agent can drop into a live call, validated on real phone
@@ -28,8 +28,15 @@ pip install git+https://github.com/aneesh2411/whoanswered
 ### Revisable decisions (opt-in)
 
 `V2Detector` keeps its label provisional and can change it as new transcript or
-audio evidence arrives. See [the session rules](docs/revisable.md). It has only
-been scored on authored synthetic cases.
+audio evidence arrives. For live integrations, start with a **5-second cutoff**
+(roughly 4–6 seconds). Keep feeding frames and transcripts through the deadline,
+then call `call.finalize(5000)`. Waiting delays the answer but gives a friendly
+recorded greeting time to reveal a mailbox instruction. A short unfamiliar
+recording followed by quiet can still be called human.
+
+See [the session rules and synthetic results](docs/revisable.md). All published
+scores use authored synthetic inputs only. Real phone audio and real ASR are
+only lightly tested.
 
 ```python
 from whoanswered import V2Detector
@@ -58,7 +65,7 @@ print(result.label if result.committed else "uncertain")
 ```
 
 All transcripts and audio in the benchmark are authored synthetic signals.
-Real ASR output and real phone audio are untested.
+Real ASR and real phone audio are only lightly tested.
 
 [Integration guide](docs/integration.md) · [Python API](docs/api.md) ·
 [Write a detector](docs/write-a-detector.md)

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from ._detector import _Label
+from ._pickup import machine_hint
 from .baseline import is_active_frame
 from .fixtures import FRAME_MS
 from .signals import ToneDetector, _transcript_cue
@@ -38,13 +39,19 @@ class V2Detector:
 class _Utterance:
     revision: int | None
     final: bool
-    has_words: bool
+    word_count: int
+    machine_risk: bool
     greeting: bool
     cue: tuple[_Label, str] | None
 
 
 _WORD = re.compile(r"\w+(?:['’]\w+)*")
 _MIN_ECHO_WORDS = 3
+_MAX_PICKUP_MS = 1600
+_MAX_PICKUP_WORDS = 12
+_PAUSE_MS = 800
+_MACHINE_MARGIN = 4.5
+_CAUTION_MARGIN = 2.75
 
 
 def _normalize(text: str) -> str:
@@ -155,9 +162,14 @@ _MAILBOX = re.compile(
     r"\b(?:(?:reached|forwarded to|sent to) (?:the |my |a |\w+s )?(?:voice ?mail(?:box)?|mailbox)|"
     r"(?:mailbox|voice ?mail) (?:is (?:full|not set up)|of)|"
     r"forwarded to (?:an? )?(?:automatic |automated )?voice messag(?:e|ing) system|"
+    r"(?:this is|its|youre listening to) (?:just |only |actually )?(?:a |an |the |my |our )?"
+    r"(?:recording|recorded (?:greeting|announcement)|answering machine)|"
+    r"(?:this is|its|you got) (?:my|our) voice ?mail|"
+    r"(?:reached|got) (?:the |my |our )?answering machine|"
+    r"(?:inbox|message box) is full|(?:nobody|no one) (?:can|could) (?:pick up|answer)|"
     r"(?:no one|nobody) is (?:currently )?available to (?:take|answer) (?:your|this) call|"
     r"(?:at|after) the (?:sound of the )?(?:tone|beep)|"
-    r"(?:cant|cannot|unable to) (?:take|answer|receive) (?:your |this )?calls?|"
+    r"(?:cant|cannot|unable to|not able to) (?:take|answer|receive|get) (?:your |this )?calls?|"
     r"(?:cant|cannot|unable to) (?:get to|come to|answer|pick up) the phone|"
     r"(?:cant|cannot|unable to) (?:answer|pick up) (?:right now|at the moment))\b"
 )
@@ -169,15 +181,29 @@ _UNAVAILABLE = re.compile(
 )
 
 
+_REPORTED_ACTION = re.compile(
+    r"\b(?:didnt|did not|couldnt|never|tried to|dont|do not) (?:leave|record)\b"
+)
+_CONVERSATION = re.compile(
+    r"\b(?:i (?:know|remember|heard|read|got|checked)|(?:could|can|would) you please|"
+    r"(?:your|my|our) (?:assistant|messages?|voice ?mail|answering machine))\b"
+)
+
+
 def _mailbox(text: str, words: str) -> bool:
     # A reported or negated action can include a quoted beep instruction.
-    if re.search(r"\b(?:didnt|did not|couldnt|never|tried to) (?:leave|record)\b", words):
+    if _REPORTED_ACTION.search(words):
         return False
     # A missed-call apology is a weak cue. Only use it as a complete
     # opening, never as one clause of a caller's longer reply.
     if re.fullmatch(_GREETING + r"(?:sorry )?(?:i|we) missed your call", words):
         return True
     if _MAILBOX.search(words) or _UNAVAILABLE.fullmatch(words):
+        return True
+    if re.fullmatch(
+        _GREETING + r"(?:sorry )?(?:im |i am |were |we are )?(?:currently )?"
+        r"away from (?:my|the|our) (?:desk|phone|office)(?: right now| at the moment)?", words
+    ):
         return True
     if _MESSAGE.search(words) and not re.search(r"\b(?:can|could|would) you please\b", words):
         return True
@@ -246,6 +272,21 @@ def _cue(text: str, words: str) -> tuple[_Label, str] | None:
     return None
 
 
+def _machine_evidence(words: str) -> tuple[tuple[_Label, str] | None, bool]:
+    """Only consulted for uncued text. Weaker matches can veto a pickup."""
+    if _REPORTED_ACTION.search(words) or _CONVERSATION.search(words):
+        return None, False
+    label, margin = machine_hint(words)
+    if label and margin >= _MACHINE_MARGIN:
+        return (label, "text_classifier"), True
+    risk = re.search(
+        r"\b(?:voice ?mail|mailbox|answering machine|recording|automated|unavailable|assistant|call screening|"
+        r"leave (?:a|your) message|(?:im|i am|were|we are) away|away from|"
+        r"out of the office|closed (?:until|for))\b", words
+    )
+    return None, margin >= _CAUTION_MARGIN or risk is not None
+
+
 class Session:
     def __init__(self, config: V2Detector) -> None:
         self._config = config
@@ -257,6 +298,7 @@ class Session:
         self._lost = False
         self._quiet_ms = 0
         self._active_frames = 0
+        self._speech_ms = 0
         self._heard_speech = False
         self._prompt = ""
         self._tails: dict[str, int] = {}
@@ -282,7 +324,7 @@ class Session:
         turns = []
         assistant = False
         for turn in self._utterances.values():
-            if not turn.has_words:
+            if not turn.word_count and turn.cue is None:
                 continue
             if turn.cue:
                 label, reason = turn.cue
@@ -325,6 +367,13 @@ class Session:
             return self._publish("uncertain", "stream_loss", t_ms, commit=cutoff)
         if unconfirmed:
             return self._publish("uncertain", "unconfirmed_cue", t_ms, commit=cutoff)
+        # Only reached if no surviving turn has a cue. Audio alone cannot
+        # prove a pickup, and a pause cannot displace a machine indication.
+        if (turns and self._heard_speech and self._speech_ms <= _MAX_PICKUP_MS
+                and self._quiet_ms >= _PAUSE_MS
+                and sum(turn.word_count for turn in turns) <= _MAX_PICKUP_WORDS
+                and all(turn.final and not turn.machine_risk for turn in turns)):
+            return self._publish("human", "short_speech_then_pause", t_ms, commit=cutoff)
         if not self._heard_speech and self._quiet_ms >= self._config.silence_ms and not turns:
             return self._publish("silence", "healthy_silence", t_ms, commit=cutoff)
         return self._publish("uncertain", "insufficient_evidence", t_ms, commit=cutoff)
@@ -362,8 +411,12 @@ class Session:
                 if context and context[0] == "human":
                     cue = context
         # An echo still replaces the old turn and advances its revision.
+        count = len(words.split()) if any(c.isalpha() for c in words) else 0
+        risk = False
+        if count and cue is None:
+            cue, risk = _machine_evidence(words)
         greeting = words.partition(" ")[0] in ("hi", "hello", "hey", "yes")
-        self._utterances[key] = _Utterance(revision, is_final, bool(words), greeting, cue)
+        self._utterances[key] = _Utterance(revision, is_final, count, risk, greeting, cue)
         if utterance_id is None and is_final:
             self._anonymous = object()
         return self._resolve(t_ms)
@@ -412,17 +465,20 @@ class Session:
         if beep is not None:
             return self._publish("voicemail", "beep_after_speech", t_ms, commit=True)
 
-        if self._heard_speech:
-            return None
         if is_active_frame(frame):
+            self._speech_ms += FRAME_MS
             self._active_frames = 1 if missing else self._active_frames + 1
-            self._heard_speech = self._active_frames >= 2
+            self._heard_speech |= self._active_frames >= 2
+            previous_quiet = self._quiet_ms
             self._quiet_ms = 0
+            if not previous_quiet:
+                return None
         else:
             self._active_frames = 0
             before = self._quiet_ms
             self._quiet_ms += FRAME_MS
-            if not (before < self._config.silence_ms <= self._quiet_ms):
+            threshold = _PAUSE_MS if self._heard_speech else self._config.silence_ms
+            if not (before < threshold <= self._quiet_ms):
                 return None
         return self._resolve(t_ms)
 
