@@ -2,20 +2,21 @@
 
 [Project site](https://aneesh2411.github.io/whoanswered/)
 
-WhoAnswered is a public evaluation suite for the first two seconds of an
-outbound call. It asks who or what answered, when an agent should commit to a
-decision, and when it should say it is uncertain.
+WhoAnswered is an MIT-licensed Python package that detects who answered an
+outbound call. It uses streaming audio and transcripts to return `human`,
+`voicemail`, `screener`, `silence` or `uncertain`.
 
-What exists today: labeled synthetic call-opening scenarios (the public v1
-pack has 29), reference detectors that commit to human, voicemail, or call
-screener or abstain as uncertain, and a replay harness that scores any
-detector against the corpus. All audio and transcripts are authored
-synthetic signals. Real ASR and real phone audio are only lightly tested.
+`V2Detector` updates its provisional label as evidence arrives. It checks
+phrase rules first, then uses a small built-in text model trained on synthetic
+phrases with the Python standard library. On a healthy stream, a short reply
+followed by a pause can count as a human pickup if there is a final
+transcript and no sign of a machine.
 
-Where this is going: a production detection package, a pip-installable
-detector a voice agent can drop into a live call, validated on real phone
-audio against this suite. Until that ships, this repo is the evaluation
-suite and reference detectors, not a production detector.
+[Benchmark results](https://aneesh2411.github.io/whoanswered/#results)
+
+These results come from authored synthetic tests, not from real calls from any company. No evaluation on real call data has run yet.
+Real phone audio and real ASR are only lightly tested. The planned next step
+is to train a small model on real calls collected with consent.
 
 ## Install
 
@@ -25,33 +26,46 @@ Use Python 3.12 or later and install from GitHub.
 pip install git+https://github.com/aneesh2411/whoanswered
 ```
 
-### Revisable decisions (opt-in)
+### Quickstart with V2Detector
 
-`V2Detector` keeps its label provisional and can change it as new transcript or
-audio evidence arrives. For live integrations, start with a **5-second cutoff**
-(roughly 4–6 seconds). Keep feeding frames and transcripts through the deadline,
-then call `call.finalize(5000)`. Waiting delays the answer but gives a friendly
-recorded greeting time to reveal a mailbox instruction. A short unfamiliar
-recording followed by quiet can still be called human.
-
-See [the session rules and synthetic results](docs/revisable.md). All published
-scores use authored synthetic inputs only. Real phone audio and real ASR are
-only lightly tested.
+This synthetic example shows how a recording can sound like a person at
+first. The second transcript changes the decision before the cutoff.
 
 ```python
 from whoanswered import V2Detector
 
 call = V2Detector().start()
-call.feed_transcript("Record your name for the host.", t_ms=450, is_final=True)
-print(call.decision().label)  # screener
+call.feed_transcript(
+    "Hi, this is Kit.", t_ms=650, is_final=True
+)
+first = call.decision()
+print(first.label, first.state)  # human provisional
+
+call.feed_transcript(
+    "Please leave a message.", t_ms=3200, is_final=True
+)
+last = call.finalize(5000)
+print(last.label, last.state)  # voicemail committed
 ```
+
+Start with a **5-second cutoff** (roughly 4–6 seconds). Feed frames and
+transcript updates through the deadline. Waiting delays the answer but
+gives a recording time to continue. A short unfamiliar recording followed
+by quiet can still be called human.
+
+[Session rules and synthetic results](docs/revisable.md) ·
+[Integration guide](docs/integration.md) · [Python API](docs/api.md) ·
+[Write a detector](docs/write-a-detector.md)
 
 ### Evaluate private calls offline
 
 **Private data, models, predictions and results must never go into this repo.**
 Run on your own machine with local files outside Git. The standard-library
-harness makes no network calls and prints aggregates by default. The following
-example uses only [invented calls](examples/private-calls.jsonl).
+harness hides labels during replay, compares detectors on the same calls
+and can train a small private text model. It makes no network calls, prints
+aggregates by default and refuses to write results inside a Git working
+tree. Run this example from the repository root using
+[invented calls](examples/private-calls.jsonl).
 
 ```sh
 python -m whoanswered.private_eval score examples/private-calls.jsonl \
@@ -63,31 +77,13 @@ split, locked test, local training and paired comparisons. Without audio,
 activity timing comes from transcript intervals. These examples test the
 workflow and cannot establish real-call accuracy.
 
-### Use it in your voice agent
+## Earlier two-second v1 benchmark
 
-This synthetic greeting and pause exercise the same session API your agent
-uses for incoming audio. The example prints `human`.
+The original public challenge contains 29 synthetic scenarios. The replay
+CLI still defaults to V1. The older fixture versions below describe the
+benchmark packs, independently of the `V2Detector` quickstart above.
 
-```python
-from whoanswered import V1Detector
-
-session = V1Detector().start()
-session.feed_event("call_answered", t_ms=0)
-session.feed_event("start", t_ms=0)
-greeting, silence = b"\x00" * 160, b"\xff" * 160
-for index, frame in enumerate([greeting] * 6 + [silence] * 24, start=1):
-    session.feed_audio(frame, t_ms=index * 20)
-result = session.decision()
-print(result.label if result.committed else "uncertain")
-```
-
-All transcripts and audio in the benchmark are authored synthetic signals.
-Real ASR and real phone audio are only lightly tested.
-
-[Integration guide](docs/integration.md) · [Python API](docs/api.md) ·
-[Write a detector](docs/write-a-detector.md)
-
-## Reviewer walkthrough
+### Reviewer walkthrough
 
 From the extracted ZIP directory, run the public v1 replay with Python 3.12.
 It uses the standard library and CPU, with no network access or credentials.
@@ -181,7 +177,7 @@ records subsequent observations and playback actions at their own times.
 
 The revision 2 development and reserved evaluation packs each contain 20
 scenarios with authored synthetic audio. The `eval` split was authored
-alongside `dev`. Transfer to real phone audio is untested. Use `dev` for
+alongside `dev`. These packs measure synthetic performance only. Use `dev` for
 detector development and keep `eval` frozen for final comparison after the
 detector and configuration are fixed.
 
@@ -197,7 +193,7 @@ Run development selection with
 It writes `build/tune/selection.json` and requires a dev-only revision 2 pack.
 [Development results and frozen operating point](docs/v2-dev-results.md)
 
-## Compare bundled detectors
+## Earlier two-second comparison of bundled detectors
 
 The `veto` detector applies v1's short-greeting rule at 2,000 ms. It commits to
 `human` when a short greeting is followed by a qualifying pause with complete
@@ -223,7 +219,7 @@ policy cases passed the separate policy gate.
 | Veto | 6/18 | 3/18 | 3 | 0/10 | 3/8 | 2,000 ms |
 | Score, 12 frames | 6/18 | 3/18 | 3 | 0/10 | 3/8 | 2,000 ms |
 
-**v1 stays as the reference.** Neither candidate met the promotion rule
+**v1 remained the reference in this benchmark.** Neither candidate met the promotion rule
 because both fell below v1's coverage.
 [Published EVAL report](docs/v2-eval-comparison.json) ·
 [Revision 2 evaluation rules](docs/fixture-format.md#revision-2-evaluation-rules)
@@ -231,9 +227,9 @@ because both fell below v1's coverage.
 ## v3 transcript and tone evaluation
 
 The v3 dev and reserved eval splits each contain 20 scenarios with authored
-synthetic transcripts and audio. Real ASR output and real phone audio are
-untested. We froze eval before tuning on dev and ran one reserved comparison
-after fixing the rules and settings.
+synthetic transcripts and audio. Real ASR and real phone audio are
+only lightly tested. We froze eval before tuning on dev and ran one reserved
+comparison after fixing the rules and settings.
 
 ```sh
 python -m whoanswered compare --pack fixtures/v3/eval --policy-pack fixtures/v1 --out build/v3-eval
@@ -262,8 +258,8 @@ two wrong commitments. V1 remains the default.
 
 ## Never commit
 
-Keep real call audio, recordings, Twilio SIDs and tokens, personal phone
-numbers and email addresses, and vault data private and outside the repository.
+Keep recordings, transcripts, credentials, personal information, trained
+models and local evaluation outputs private and outside the repository.
 
 ## License
 

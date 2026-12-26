@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>WhoAnswered | Two-Second Decision Challenge</title>
-  <meta name="description" content="WhoAnswered is an open benchmark for deciding who or what answered during the first two seconds of an outbound call.">
-  <meta property="og:title" content="WhoAnswered | Two-Second Decision Challenge">
-  <meta property="og:description" content="Explore the Two-Second Decision Challenge and compare its detectors on the reserved synthetic evaluation pack.">
+  <title>WhoAnswered | Outbound call detection in Python</title>
+  <meta name="description" content="Detect people, voicemail, call screeners and silence with a streaming Python package. Try V2Detector and compare results on synthetic calls.">
+  <meta property="og:title" content="WhoAnswered | Outbound call detection in Python">
+  <meta property="og:description" content="See how WhoAnswered revises a call label as speech and transcript updates arrive. Explore the Python quickstart and synthetic benchmarks.">
   <link rel="stylesheet" href="style.css">
   <script src="site.js" defer></script>
 </head>
@@ -17,8 +17,8 @@
       <a class="wordmark" href="#top">WhoAnswered</a>
       <nav aria-label="On this page">
         <a href="#how-it-works">How it works</a>
-        <a href="#results">Results</a>
         <a href="#quickstart">Quickstart</a>
+        <a href="#results">Results</a>
       </nav>
       <a class="github-button" href="https://github.com/aneesh2411/whoanswered">GitHub</a>
     </div>
@@ -27,21 +27,21 @@
   <main id="top" tabindex="-1">
     <section class="hero" aria-labelledby="hero-title">
       <div class="wrap">
-        <p class="eyebrow">The Two-Second Decision Challenge</p>
+        <p class="eyebrow">Python 3.12+ · MIT license</p>
         <h1 id="hero-title">Who <span>picked up?</span></h1>
-        <p class="hero-summary">An open benchmark for the first two seconds of an outbound call.</p>
+        <p class="hero-summary">A Python package that detects who answered an outbound call as audio and transcripts arrive.</p>
         <div class="hero-actions">
-          <a class="button" href="#results">Explore results</a>
-          <a class="text-link" href="#quickstart">Run the benchmark</a>
+          <a class="button" href="#quickstart">Try V2Detector</a>
+          <a class="text-link" href="#results">Explore results</a>
         </div>
 
         <figure class="timeline">
           <figcaption class="timeline-caption">
-            <span>Call timeline</span>
+            <span>Five possible labels</span>
             <span>Illustrative signals</span>
           </figcaption>
           <div class="timeline-body">
-            <div class="timeline-axis"><span>Answer</span><span>2,000 ms cutoff</span></div>
+            <div class="timeline-axis"><span>Answer</span><span>5 s cutoff</span></div>
             <ul class="timeline-lanes" role="list">
               <li class="lane lane-human">
                 <span>Human</span>
@@ -85,14 +85,14 @@
         <div class="section-heading">
           <p class="eyebrow">The problem</p>
           <h2 id="problem-title">The same hello.<br>Two possible answers.</h2>
-          <p>A person and a voicemail greeting can sound identical through the cutoff. When the available evidence can’t tell them apart, the agent can say it’s uncertain.</p>
+          <p>A recording can sound like a person at first. V2Detector keeps its label provisional so a later request to leave a message can change “human” to “voicemail.” If the evidence is unclear, it returns “uncertain.”</p>
         </div>
         <figure class="matched-prefix">
-          <figcaption>Matched human and voicemail opening</figcaption>
-          <div class="shared-greeting">“Hello.”</div>
+          <figcaption>Two ways a greeting can continue</figcaption>
+          <div class="shared-greeting">“Hi, this is Kit.”</div>
           <ul class="possible-answers" role="list">
-            <li>Human</li>
-            <li>Voicemail</li>
+            <li>“Can you hear me?”<strong>Human</strong></li>
+            <li>“Please leave a message.”<strong>Voicemail</strong></li>
           </ul>
         </figure>
       </div>
@@ -102,129 +102,32 @@
       <div class="wrap">
         <div class="section-heading" data-reveal>
           <p class="eyebrow">How it works</p>
-          <h2 id="how-title">From audio to verdict.</h2>
+          <h2 id="how-title">How V2 decides.</h2>
         </div>
         <ol class="steps" role="list" data-reveal>
           <li>
             <svg viewBox="0 0 32 32" aria-hidden="true" focusable="false">
               <path d="M4 13v6m6-10v14m6-19v24m6-17v10m6-8v6" />
             </svg>
-            <h3>Replay the call</h3>
-            <p>Feed each detector the same authored audio and scripted call events.</p>
+            <h3>Check the wording</h3>
+            <p>Phrase rules come first. A request for a name before connecting suggests a screener. A later live reply can change the label to human.</p>
+          </li>
+          <li>
+            <svg viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+              <path d="M5 5v22h22M11 21v-4m7 4V9m7 12V5" />
+            </svg>
+            <h3>Check unfamiliar phrases</h3>
+            <p>When no rule matches, a small built-in text model checks for signs of voicemail or screening. On first use, it trains locally on 150 synthetic phrases using only the Python standard library.</p>
           </li>
           <li>
             <svg viewBox="0 0 32 32" aria-hidden="true" focusable="false">
               <circle cx="16" cy="16" r="12" />
               <path d="M16 9v7l4 3" />
             </svg>
-            <h3>Commit or abstain</h3>
-            <p>Use the evidence available by 2,000&nbsp;ms. Return <code>uncertain</code> when the evidence falls short.</p>
-          </li>
-          <li>
-            <svg viewBox="0 0 32 32" aria-hidden="true" focusable="false">
-              <path d="M5 5v22h22M11 21v-4m7 4V9m7 12V5" />
-            </svg>
-            <h3>Score the decisions</h3>
-            <p>Measure how often each detector commits, how often it’s wrong, and when it decides.</p>
+            <h3>Listen for a pause</h3>
+            <p>On a healthy stream, a short reply followed by a pause can count as human. V2 needs a final transcript and no signs of a machine. Missing audio never counts as silence.</p>
           </li>
         </ol>
-      </div>
-    </section>
-
-    <section id="results" class="section dark results" aria-labelledby="results-title">
-      <div class="wrap">
-        <div class="section-heading" data-reveal>
-          <p class="eyebrow">Results</p>
-          <h2 id="results-title">The detector comparison.</h2>
-          <p>On the reserved v2 evaluation split, both candidates committed less often than v1. The benchmark keeps v1 as its reference.</p>
-        </div>
-        <div class="stat-grid" data-reveal>
-          <article class="stat-card reference" data-detector="v1">
-            <h3>v1 <span>Reference</span></h3>
-            <dl class="coverage">
-              <dt>Committed</dt>
-              <dd data-metric="coverage">10<span>/18</span></dd>
-            </dl>
-            <dl class="metrics">
-              <div><dt>Correct</dt><dd data-metric="correct">6</dd></div>
-              <div><dt>Wrong</dt><dd data-metric="wrong">4</dd></div>
-              <div><dt>Median time</dt><dd data-metric="median">900 ms</dd></div>
-            </dl>
-          </article>
-          <article class="stat-card" data-detector="veto">
-            <h3>Veto</h3>
-            <dl class="coverage">
-              <dt>Committed</dt>
-              <dd data-metric="coverage">6<span>/18</span></dd>
-            </dl>
-            <dl class="metrics">
-              <div><dt>Correct</dt><dd data-metric="correct">3</dd></div>
-              <div><dt>Wrong</dt><dd data-metric="wrong">3</dd></div>
-              <div><dt>Median time</dt><dd data-metric="median">2,000 ms</dd></div>
-            </dl>
-          </article>
-          <article class="stat-card" data-detector="score">
-            <h3>Evidence score</h3>
-            <dl class="coverage">
-              <dt>Committed</dt>
-              <dd data-metric="coverage">6<span>/18</span></dd>
-            </dl>
-            <dl class="metrics">
-              <div><dt>Correct</dt><dd data-metric="correct">3</dd></div>
-              <div><dt>Wrong</dt><dd data-metric="wrong">3</dd></div>
-              <div><dt>Median time</dt><dd data-metric="median">2,000 ms</dd></div>
-            </dl>
-          </article>
-        </div>
-        <div class="results-details">
-          <table id="eval-results">
-            <caption>Acoustic results on the reserved v2 eval split</caption>
-            <thead>
-              <tr>
-                <th scope="col">Detector</th>
-                <th scope="col">Committed</th>
-                <th scope="col">Correct</th>
-                <th scope="col">Wrong</th>
-                <th scope="col">Median time</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <th scope="row">v1</th>
-                <td>10/18</td>
-                <td>6</td>
-                <td>4</td>
-                <td>900 ms</td>
-              </tr>
-              <tr>
-                <th scope="row">Veto</th>
-                <td>6/18</td>
-                <td>3</td>
-                <td>3</td>
-                <td>2,000 ms</td>
-              </tr>
-              <tr>
-                <th scope="row">Evidence score</th>
-                <td>6/18</td>
-                <td>3</td>
-                <td>3</td>
-                <td>2,000 ms</td>
-              </tr>
-            </tbody>
-          </table>
-          <p>Coverage counts decisions out of all eligible cases. Median time is measured among commitments.</p>
-          <a class="text-link" href="https://github.com/aneesh2411/whoanswered/blob/main/docs/v2-eval-comparison.json">Published evaluation report</a>
-        </div>
-      </div>
-    </section>
-
-    <section class="section limits" aria-labelledby="limits-title">
-      <div class="wrap">
-        <div class="limits-card" data-reveal>
-          <p class="eyebrow">Honest limits</p>
-          <h2 id="limits-title">Real ASR output and real phone audio are untested.</h2>
-          <p>All transcripts and audio are authored synthetic signals.</p>
-        </div>
       </div>
     </section>
 
@@ -232,39 +135,12 @@
       <div class="wrap quickstart-grid">
         <div class="section-heading" data-reveal>
           <p class="eyebrow">Quickstart</p>
-          <h2 id="quickstart-title">Run it locally.</h2>
-          <p>From the repository root, use Python 3.12 to replay the public challenge pack or reproduce the reserved evaluation.</p>
+          <h2 id="quickstart-title">Try it in Python.</h2>
+          <p>Install from GitHub with Python 3.12 or later. This synthetic example starts with a human-sounding greeting. Watch the label change when the next sentence arrives.</p>
+          <p>We recommend a <strong>5-second cutoff</strong> within a range of 4 to 6 seconds. Waiting gives a recording time to continue, but delays the answer. A short recording can still pass for a person.</p>
+          <a class="text-link" href="https://github.com/aneesh2411/whoanswered/blob/main/docs/revisable.md">V2 session rules</a>
         </div>
         <div class="code-card" data-reveal>
-          <div class="code-group">
-            <div class="code-heading">
-              <h3>Validate and replay</h3>
-              <button class="copy-button" type="button" aria-label="Copy replay commands" hidden>Copy</button>
-            </div>
-            <pre><code>python -m whoanswered validate --pack fixtures/v1
-python -m whoanswered replay --pack fixtures/v1 --out build/replay</code></pre>
-            <p class="copy-status" role="status"></p>
-          </div>
-          <div class="code-group">
-            <div class="code-heading">
-              <h3>Reproduce the comparison</h3>
-              <button class="copy-button" type="button" aria-label="Copy comparison commands" hidden>Copy</button>
-            </div>
-            <pre><code>python -m whoanswered compare --pack fixtures/v2/eval --policy-pack fixtures/v1 --out build/compare
-cmp docs/v2-eval-comparison.json build/compare/comparison.json</code></pre>
-            <p class="copy-status" role="status"></p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section id="use-it-in-your-agent" class="section" aria-labelledby="agent-title">
-      <div class="wrap quickstart-grid">
-        <div class="section-heading" data-reveal>
-          <h2 id="agent-title">Use it in your agent</h2>
-          <p>Install from GitHub with Python 3.12 or later. Try a synthetic greeting and pause with the streaming API. <a class="text-link" href="https://github.com/aneesh2411/whoanswered/blob/main/docs/integration.md">Integration guide</a></p>
-        </div>
-        <div class="code-card dark" data-reveal>
           <div class="code-group">
             <div class="code-heading">
               <h3>Install</h3>
@@ -278,18 +154,295 @@ cmp docs/v2-eval-comparison.json build/compare/comparison.json</code></pre>
               <h3>Try a session</h3>
               <button class="copy-button" type="button" aria-label="Copy Python example" hidden>Copy</button>
             </div>
-            <pre><code>from whoanswered import V1Detector
+            <pre><code>from whoanswered import V2Detector
 
-session = V1Detector().start()
-session.feed_event("call_answered", t_ms=0)
-session.feed_event("start", t_ms=0)
-greeting, silence = b"\x00" * 160, b"\xff" * 160
-for index, frame in enumerate([greeting] * 6 + [silence] * 24, start=1):
-    session.feed_audio(frame, t_ms=index * 20)
-result = session.decision()
-print(result.label if result.committed else "uncertain")</code></pre>
+call = V2Detector().start()
+call.feed_transcript(
+    "Hi, this is Kit.", t_ms=650, is_final=True
+)
+first = call.decision()
+print(first.label, first.state)  # human provisional
+
+call.feed_transcript(
+    "Please leave a message.", t_ms=3200, is_final=True
+)
+last = call.finalize(5000)
+print(last.label, last.state)  # voicemail committed</code></pre>
             <p class="copy-status" role="status"></p>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="evaluation" class="section" aria-labelledby="evaluation-title">
+      <div class="wrap quickstart-grid">
+        <div class="section-heading" data-reveal>
+          <p class="eyebrow">Local evaluation</p>
+          <h2 id="evaluation-title">Compare detectors.</h2>
+          <p>Replay your own labeled calls locally. The tool hides the labels from each detector, then scores the same calls side by side.</p>
+          <p>You can train a small private model on the training split. The tool prints aggregate results by default and refuses to write reports, predictions or models into a Git working tree.</p>
+          <a class="text-link" href="https://github.com/aneesh2411/whoanswered/blob/main/docs/private-eval.md">Local evaluation guide</a>
+        </div>
+        <div class="code-card dark" data-reveal>
+          <div class="code-group">
+            <div class="code-heading">
+              <h3>Compare two cutoffs</h3>
+              <button class="copy-button" type="button" aria-label="Copy local evaluation command" hidden>Copy</button>
+            </div>
+            <pre><code>python -m whoanswered.private_eval score \
+  examples/private-calls.jsonl \
+  --dev-from 2026-02-01 --test-from 2026-03-01 \
+  --cutoffs 2000 5000</code></pre>
+            <p class="copy-status" role="status"></p>
+          </div>
+          <p class="code-note">Run from the repository root. This example uses invented records and derives speech timing from transcript intervals.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="results" class="section dark results" aria-labelledby="results-title">
+      <div class="wrap">
+        <div class="section-heading" data-reveal>
+          <p class="eyebrow">Results</p>
+          <h2 id="results-title">What the tests show.</h2>
+          <p>These results come from authored synthetic tests, not from real calls from any company. No evaluation on real call data has run yet.</p>
+          <p>Real phone audio and real ASR are only lightly tested.</p>
+        </div>
+
+        <div class="results-details" data-reveal>
+          <h3>100 call openings outside the repository</h3>
+          <p>These counts compare V2 before the pickup changes with V2 today. This separate synthetic set was written outside the repository and can’t be reproduced from it. A miss on this set prompted one screener fix.</p>
+        </div>
+        <div class="stat-grid openings" data-reveal>
+          <article class="stat-card lane-human">
+            <h3>People</h3>
+            <dl class="coverage">
+              <dt>Recognized now</dt>
+              <dd>35<span>/50</span></dd>
+            </dl>
+            <dl class="comparison">
+              <dt>Before</dt><dd style="--share: 6%">3/50</dd>
+              <dt>Now</dt><dd style="--share: 70%">35/50</dd>
+            </dl>
+          </article>
+          <article class="stat-card lane-voicemail">
+            <h3>Voicemail</h3>
+            <dl class="coverage">
+              <dt>Recognized now</dt>
+              <dd>13<span>/30</span></dd>
+            </dl>
+            <dl class="comparison">
+              <dt>Before</dt><dd style="--share: 23.33%">7/30</dd>
+              <dt>Now</dt><dd style="--share: 43.33%">13/30</dd>
+            </dl>
+          </article>
+          <article class="stat-card lane-screener">
+            <h3>Screeners</h3>
+            <dl class="coverage">
+              <dt>Recognized now</dt>
+              <dd>19<span>/20</span></dd>
+            </dl>
+            <dl class="comparison">
+              <dt>Before</dt><dd style="--share: 55%">11/20</dd>
+              <dt>Now</dt><dd style="--share: 95%">19/20</dd>
+            </dl>
+          </article>
+        </div>
+        <p class="outcome"><strong>Voicemail is still the weak spot.</strong> Correct labels rose from 21 to 67 out of 100. Wrong labels rose from 1 to 2. The remaining openings ended <code>uncertain</code>, down from 78 to 31.</p>
+
+        <div class="results-details benchmark" data-reveal>
+          <h3>Two five-second tests in the repository</h3>
+          <p>We ran V2 on two sets of 60 synthetic calls with scripted speech timing and final transcripts. The same author wrote the dev and test sets. These are reruns on previously scored examples. Run these commands from the repository root.</p>
+        </div>
+        <div class="split-grid" data-reveal>
+          <div class="split">
+            <table>
+              <caption>Voicemail test split</caption>
+              <thead>
+                <tr><th scope="col">Label</th><th scope="col">Right</th><th scope="col">Uncertain</th><th scope="col">Wrong</th></tr>
+              </thead>
+              <tbody>
+                <tr><th scope="row">Human</th><td>16</td><td>4</td><td>0</td></tr>
+                <tr><th scope="row">Voicemail</th><td>11</td><td>8</td><td>1</td></tr>
+                <tr><th scope="row">Screener</th><td>19</td><td>1</td><td>0</td></tr>
+              </tbody>
+              <tfoot>
+                <tr><th scope="row">Total</th><td>46</td><td>13</td><td>1</td></tr>
+              </tfoot>
+            </table>
+            <div class="code-group">
+              <div class="code-heading">
+                <h3>Run the voicemail test</h3>
+                <button class="copy-button" type="button" aria-label="Copy voicemail test command" hidden>Copy</button>
+              </div>
+              <pre><code>python -m fixtures.evaluate_pickups test --suite voicemail</code></pre>
+              <p class="copy-status" role="status"></p>
+            </div>
+          </div>
+          <div class="split">
+            <table>
+              <caption>Pickup test split</caption>
+              <thead>
+                <tr><th scope="col">Label</th><th scope="col">Right</th><th scope="col">Uncertain</th><th scope="col">Wrong</th></tr>
+              </thead>
+              <tbody>
+                <tr><th scope="row">Human</th><td>16</td><td>4</td><td>0</td></tr>
+                <tr><th scope="row">Voicemail</th><td>6</td><td>13</td><td>1</td></tr>
+                <tr><th scope="row">Screener</th><td>12</td><td>6</td><td>2</td></tr>
+              </tbody>
+              <tfoot>
+                <tr><th scope="row">Total</th><td>34</td><td>23</td><td>3</td></tr>
+              </tfoot>
+            </table>
+            <div class="code-group">
+              <div class="code-heading">
+                <h3>Run the pickup test</h3>
+                <button class="copy-button" type="button" aria-label="Copy pickup test command" hidden>Copy</button>
+              </div>
+              <pre><code>python -m fixtures.evaluate_pickups test</code></pre>
+              <p class="copy-status" role="status"></p>
+            </div>
+          </div>
+        </div>
+        <p class="outcome">V2 mistook 0 of 40 machines for people on the voicemail split and 2 of 40 on the pickup split. It mistook 0 of 20 people for machines on each split.</p>
+
+        <div class="results-details benchmark" data-reveal>
+          <h3>Changing evidence at two seconds</h3>
+          <p>The v4 suite compares V1 audio, transcript cues and V2 on corrections, handoffs, echoes and missing audio. Its 30 cases and rules were written together, with no held-out split. Macro-F1 gives each of the five labels equal weight.</p>
+          <table class="v4">
+            <caption>v4 comparison · 2,000 ms cutoff</caption>
+            <thead>
+              <tr><th scope="col">Metric</th><th scope="col">V1 audio</th><th scope="col">Transcript cues</th><th scope="col">V2</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">Macro-F1</th><td>0.209</td><td>0.389</td><td>0.911</td></tr>
+              <tr><th scope="row">Premature commitments</th><td>12/30</td><td>11/30</td><td>0/30</td></tr>
+              <tr><th scope="row">Recovered after conflicting evidence</th><td>1/11</td><td>2/11</td><td>10/11</td></tr>
+              <tr><th scope="row">Median stable time, all calls</th><td>Never</td><td>2,000 ms</td><td>1,490 ms</td></tr>
+              <tr><th scope="row">Median stable time, decidable calls</th><td>Never</td><td>Never</td><td>1,000 ms</td></tr>
+              <tr><th scope="row">Median commitment time</th><td>720 ms</td><td>700 ms</td><td>2,000 ms</td></tr>
+              <tr><th scope="row">Calls with a commitment</th><td>12/30</td><td>17/30</td><td>30/30</td></tr>
+              <tr><th scope="row">Never stable and correct</th><td>21/30</td><td>14/30</td><td>3/30</td></tr>
+              <tr><th scope="row">False abstentions</th><td>13/19</td><td>5/19</td><td>0/19</td></tr>
+            </tbody>
+          </table>
+          <p><strong>V2’s 0/30 premature commitments mostly reflect its wait policy.</strong> It waited until cutoff on 29 calls. A beep triggered the one earlier commitment.</p>
+          <p>Stable time measures how long it takes the label to become correct and stay correct. Misses count as infinite time, so the median can be “Never.” A false abstention means returning <code>uncertain</code> when the case had a definite answer.</p>
+          <a class="text-link" href="https://github.com/aneesh2411/whoanswered/blob/main/docs/revisable.md">Scoring rules and remaining misses</a>
+          <div class="code-card">
+            <div class="code-group">
+              <div class="code-heading">
+                <h3>Run the v4 comparison</h3>
+                <button class="copy-button" type="button" aria-label="Copy v4 comparison command" hidden>Copy</button>
+              </div>
+              <pre><code>python -m fixtures.evaluate_v4</code></pre>
+              <p class="copy-status" role="status"></p>
+            </div>
+          </div>
+        </div>
+
+        <details class="benchmark earlier">
+          <summary>Earlier benchmark · V1 at two seconds</summary>
+          <div class="stat-grid">
+            <article class="stat-card reference" data-detector="v1">
+              <h3>v1 <span>Reference</span></h3>
+              <dl class="coverage">
+                <dt>Committed</dt>
+                <dd data-metric="coverage">10<span>/18</span></dd>
+              </dl>
+              <dl class="metrics">
+                <div><dt>Correct</dt><dd data-metric="correct">6</dd></div>
+                <div><dt>Wrong</dt><dd data-metric="wrong">4</dd></div>
+                <div><dt>Median time</dt><dd data-metric="median">900 ms</dd></div>
+              </dl>
+            </article>
+            <article class="stat-card" data-detector="veto">
+              <h3>Veto</h3>
+              <dl class="coverage">
+                <dt>Committed</dt>
+                <dd data-metric="coverage">6<span>/18</span></dd>
+              </dl>
+              <dl class="metrics">
+                <div><dt>Correct</dt><dd data-metric="correct">3</dd></div>
+                <div><dt>Wrong</dt><dd data-metric="wrong">3</dd></div>
+                <div><dt>Median time</dt><dd data-metric="median">2,000 ms</dd></div>
+              </dl>
+            </article>
+            <article class="stat-card" data-detector="score">
+              <h3>Evidence score</h3>
+              <dl class="coverage">
+                <dt>Committed</dt>
+                <dd data-metric="coverage">6<span>/18</span></dd>
+              </dl>
+              <dl class="metrics">
+                <div><dt>Correct</dt><dd data-metric="correct">3</dd></div>
+                <div><dt>Wrong</dt><dd data-metric="wrong">3</dd></div>
+                <div><dt>Median time</dt><dd data-metric="median">2,000 ms</dd></div>
+              </dl>
+            </article>
+          </div>
+          <div class="results-details">
+            <div class="table-scroll" role="region" aria-label="Earlier benchmark comparison" tabindex="0">
+              <table id="eval-results">
+                <caption>Earlier v1 benchmark · 18 audio cases in the reserved v2 pack</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Detector</th>
+                    <th scope="col">Committed</th>
+                    <th scope="col">Correct</th>
+                    <th scope="col">Wrong</th>
+                    <th scope="col">Median time</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row">v1</th>
+                    <td>10/18</td>
+                    <td>6</td>
+                    <td>4</td>
+                    <td>900 ms</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Veto</th>
+                    <td>6/18</td>
+                    <td>3</td>
+                    <td>3</td>
+                    <td>2,000 ms</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Evidence score</th>
+                    <td>6/18</td>
+                    <td>3</td>
+                    <td>3</td>
+                    <td>2,000 ms</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p>The earlier benchmark measured audio alone at two seconds. V1 stayed the reference because it committed on more cases. Median time covers commitments only. Here “v2” refers to the fixture pack. This comparison predates V2Detector.</p>
+            <a class="text-link" href="https://github.com/aneesh2411/whoanswered/blob/main/docs/v2-eval-comparison.json">Earlier benchmark report</a>
+          </div>
+          <div class="code-card">
+            <div class="code-group">
+              <div class="code-heading">
+                <h3>Reproduce the earlier comparison</h3>
+                <button class="copy-button" type="button" aria-label="Copy earlier comparison commands" hidden>Copy</button>
+              </div>
+              <pre><code>python -m whoanswered compare --pack fixtures/v2/eval --policy-pack fixtures/v1 --out build/compare
+cmp docs/v2-eval-comparison.json build/compare/comparison.json</code></pre>
+              <p class="copy-status" role="status"></p>
+            </div>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <section class="section limits" aria-labelledby="limits-title">
+      <div class="wrap">
+        <div class="limits-card" data-reveal>
+          <p class="eyebrow">Planned next step</p>
+          <h2 id="limits-title">Learning from real calls.</h2>
+          <p>The plan is to train a small model on real calls collected with consent, then measure whether it can recognize more mailboxes without mislabeling people.</p>
         </div>
       </div>
     </section>
