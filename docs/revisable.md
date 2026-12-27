@@ -129,6 +129,41 @@ assert (result.label, result.reason) == ("screener", "screener_taking_message")
   for a name **before connecting** or **to check availability** still
   indicates screening.
 
+### When a person picks up after a hold
+
+After confirmed screening, a final request to hold followed by a separate
+final greeting produces `human` with reason `greeting_after_screener_hold`.
+The hold request can share the screening turn. The greeting must come
+later and stand alone. This synthetic example shows the live update and
+the committed result.
+
+```python
+from whoanswered import V2Detector
+
+call = V2Detector().start()
+call.feed_transcript("I'm the automated receptionist. Please hold.", t_ms=1200, is_final=True)
+call.feed_transcript("Hello, hello?", t_ms=3100, is_final=True)
+assert call.decision().reason == "greeting_after_screener_hold"
+assert call.decision().state == "provisional"
+assert call.finalize(5000).label == "human"
+```
+
+* Hold requests include “please stay on the line”, “please hold” and
+  “one moment while I check”. The greeting can contain one to three
+  words drawn from “hello”, “hi” and “hey”. Case and punctuation do
+  not matter. Without a hold, the existing rules still apply. A single
+  “Hello?” after screening can still yield `uncertain` at cutoff.
+* An interim greeting leaves the handoff unconfirmed. If it is still
+  interim at cutoff, V2 can return `uncertain` with `possible_pickup`.
+  Corrections and retractions rebuild the sequence in original turn order.
+  In addition to normal echo filtering, an exact short prompt match during
+  playback or its tail cannot supply the hold or the greeting.
+* If a later turn reports that the recipient is unavailable or offers
+  to take a message, V2 revises the greeting to `screener` with reason
+  `screener_taking_message`. A greeting that continues into a mailbox
+  instruction or is followed by an explicit mailbox takeover still
+  yields `voicemail`. With no further evidence the greeting stays `human`.
+
 ### Machine evidence and ordinary pickups
 
 Phrase rules take priority for each turn. For uncued words, a small
@@ -195,7 +230,8 @@ screener requests and mailbox instructions remain eligible before or after loss.
 * **At cutoff**, deliver all inputs through the deadline, then call
   `finalize(cutoff_ms)` or send `cutoff`. Search newest turn first for an eligible
   final cue. Skip interims. A final “you've reached” introduction counts
-  as a mailbox takeover after confirmed screening and is weak otherwise.
+  as a mailbox takeover after confirmed screening, including after a
+  greeting following a hold. Otherwise it is weak.
   Never restore a replaced revision. A later possible pickup (human cue or
   uncued greeting) blocks an older screener or mailbox. A later interim voicemail instruction
   or an unconfirmed identity and availability pair blocks an older human. Commit `uncertain` on those conflicts. Otherwise use
