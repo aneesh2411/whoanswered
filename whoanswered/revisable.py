@@ -44,6 +44,9 @@ class V2Detector:
         return Session(self)
 
 
+_ScreeningContext = Literal["screening", "message", "mailbox"]
+
+
 @dataclass(frozen=True)
 class _Utterance:
     revision: int | None
@@ -51,6 +54,7 @@ class _Utterance:
     word_count: int
     machine_risk: bool
     greeting: bool
+    screening_context: _ScreeningContext | None
     cue: tuple[_Label, str] | None
     screening_part: Literal["identity", "availability"] | None
 
@@ -159,32 +163,66 @@ def _screening_part(words: str) -> Literal["identity", "availability"] | None:
     return "identity" if identity else "availability"
 
 
-def _screening(words: str) -> str | None:
+_SCREENING_DECLARATION = re.compile(
+    r"\b(?:(?:this|your) call is being screened|i screen calls|"
+    r"(?:im|i am) screening (?:calls|this call|your call))\b"
+)
+
+
+def _machine_phrase(text: str, words: str) -> tuple[_Label, str] | None:
     if _ROLE_OPENING.match(words) or _SELF_DESCRIPTION.search(words) or _NAMED_ROLE.search(words):
-        return "automated_assistant"
+        return "screener", "automated_assistant"
     if re.search(r"\b(?:assistant|service|system) is (?:currently )?screening (?:your|this|the) call\b", words):
-        return "automated_assistant"
-    if re.search(r"\b(?:(?:this|your) call is being screened|i screen calls|im screening (?:calls|this call))\b",
-                 words):
-        return "screener_phrase"
+        return "screener", "automated_assistant"
+    if _SCREENING_DECLARATION.search(words):
+        return "screener", "screener_phrase"
     identity = _asks_identity(words)
     purpose = _PURPOSE.search(words)
     if (identity or purpose) and checks_availability(words):
-        return "screening_availability"
+        return "screener", "screening_availability"
     if (identity or purpose) and (_CONNECT.search(words) or _RECIPIENT_CHOICE.search(words)):
-        return "screening_before_connection"
+        return "screener", "screening_before_connection"
+    # A name or purpose request alone is weaker than mailbox instructions
+    # in the same turn. Explicit screening above still wins over a tone.
+    if _mailbox(text, words):
+        return "voicemail", "voicemail_phrase"
     request = re.search(
         r"\b(?:say|state|record|provide|give|share|tell|please|may i|can i|whats|what is)\b", words
     )
     if identity and request and (purpose or " and why " in words):
-        return "identity_and_purpose"
+        return "screener", "identity_and_purpose"
     if re.search(
         r"(?:^|\bplease |\bkindly )(?:record|state|say) "
         r"(?:your (?:full )?name|who(?:s| is) calling|the reason for your call)\b"
         r"(?! (?:and )?(?:your |a )?(?:phone |telephone |callback )?number)", words,
     ):
-        return "screener_phrase"
+        return "screener", "screener_phrase"
     return None
+
+
+# These short follow-ups are ambiguous without a prior screener. Match only
+# complete turns so reports and scheduling conversations remain eligible.
+_RECIPIENT_UNAVAILABLE = (
+    r"(?:sorry |unfortunately )?(?:(?:theyre|they are|hes|he is|shes|she is) "
+    r"(?:currently )?(?:unavailable|not available)(?: to (?:take|answer) (?:the|your|this) call)?|"
+    r"(?:they|he|she) (?:cant|cannot|couldnt) (?:pick up|answer|take (?:the|this|your) call))"
+    r"(?: right now| at the moment| at this time)?"
+)
+_MESSAGE_OFFER = (
+    r"(?:(?:would you like to|you can|you may) leave a message|"
+    r"(?:i can|ill|can i|may i) take a message)(?: for (?:them|him|her))?"
+)
+_SCREENING_FOLLOWUP = re.compile(rf"{_RECIPIENT_UNAVAILABLE}(?: {_MESSAGE_OFFER})?|{_MESSAGE_OFFER}")
+_MAILBOX_TAKEOVER = re.compile(
+    r"\b(?:you(?:ve| have) reached|voice ?mail(?:box)?|mailbox|answering machine|"
+    r"call (?:(?:has been|is being|was|is) )?forwarded|"
+    r"record (?:me |us )?(?:a |your )?(?:(?:brief|short|voice) )?message|"
+    r"(?:i|we) missed (?:your|the) call|"
+    r"(?:i|we) (?:cant|cannot|couldnt|can not|could not) "
+    r"(?:(?:come to|get to|reach|make it to) the phone|answer|take (?:the|your|this) call|pick up)|"
+    r"(?:im|i am|were|we are) (?:currently )?(?:away|unavailable|not available|unable to answer))\b"
+)
+_TAKING_MESSAGE: tuple[_Label, str] = ("screener", "screener_taking_message")
 
 
 # Limit message requests to instructions and unavailability to call context.
@@ -206,7 +244,7 @@ _MAILBOX = re.compile(
     r"(?:inbox|message box) is full|(?:nobody|no one) (?:can|could) (?:pick up|answer)|"
     r"(?:no one|nobody) is (?:currently )?available to (?:take|answer) (?:your|this) call|"
     r"(?:at|after) the (?:sound of the )?(?:tone|beep)|"
-    r"(?:cant|cannot|unable to|not able to) (?:take|answer|receive|get) (?:your |this )?calls?|"
+    r"(?:cant|cannot|unable to|not able to) (?:take|answer|receive|get) (?:your |this |the )?calls?|"
     r"(?:cant|cannot|unable to) (?:get to|come to|answer|pick up) the phone|"
     r"(?:cant|cannot|unable to) (?:answer|pick up) (?:right now|at the moment))\b"
 )
@@ -235,6 +273,25 @@ _CONVERSATION = re.compile(
 )
 
 
+def _screening_context(words: str, cue: tuple[_Label, str] | None) -> _ScreeningContext | None:
+    """Classify the surviving words without relying on an earlier published decision."""
+    if cue and cue[1] in ("automated_assistant", "screening_availability", "screening_before_connection"):
+        return "screening"
+    # The public screener_phrase reason also covers a bare name request.
+    if cue == ("screener", "screener_phrase") and _SCREENING_DECLARATION.search(words):
+        return "screening"
+    if _SCREENING_FOLLOWUP.fullmatch(words):
+        return "message"
+    if cue and cue[0] == "human":
+        return None
+    unreported = _CONVERSATION.sub(" ", _REPORTED_ACTION.sub(" ", words))
+    if _MAILBOX_TAKEOVER.search(unreported):
+        return "mailbox"
+    if cue and cue[0] == "voicemail":
+        return "message"
+    return None
+
+
 def _mailbox(text: str, words: str) -> bool:
     # A missed-call apology is a weak cue. Only use it as a complete
     # opening, never as one clause of a caller's longer reply.
@@ -248,6 +305,9 @@ def _mailbox(text: str, words: str) -> bool:
         r"away from (?:my|the|our) (?:desk|phone|office)(?: right now| at the moment)?", words
     ):
         return True
+    if re.search(r"\bleave (?:me |us )?your (?:full |first )?name\b", unreported):
+        if _PURPOSE.search(words) or re.search(r"\breason (?:youre|you are) calling\b", words):
+            return True
     if _MESSAGE.search(words):
         return True
     for clause in re.split(r"[.!?,;:]", text):
@@ -255,7 +315,7 @@ def _mailbox(text: str, words: str) -> bool:
         # Punctuation can separate a reported action from a new instruction.
         if _MESSAGE.match(phrase) or _MAILBOX.match(phrase):
             return True
-        if words.endswith(phrase) and _UNAVAILABLE.fullmatch(phrase):
+        if _UNAVAILABLE.fullmatch(phrase) and (words.endswith(phrase) or _PURPOSE.search(words)):
             return True
     return False
 
@@ -290,11 +350,9 @@ def _named_intro(text: str, words: str) -> bool:
 
 
 def _cue(text: str, words: str) -> tuple[_Label, str] | None:
-    screen = _screening(words)
-    if screen:
-        return "screener", screen
-    if _mailbox(text, words):
-        return "voicemail", "voicemail_phrase"
+    machine = _machine_phrase(text, words)
+    if machine:
+        return machine
     if _POLITE_IDENTITY.search(words):
         return "uncertain", "caller_identification"
     if _CALL_MANAGEMENT.search(words):
@@ -374,11 +432,12 @@ class Session:
         self._decision = Decision(label, "committed" if commit else "provisional", t_ms, reason)
         return self._decision
 
-    def _effective_turns(self) -> list[_Utterance]:
+    def _effective_turns(self) -> tuple[list[_Utterance], bool]:
         # Rebuild the context from surviving revisions. Uncued filler does
         # not identify a new speaker, and an offer alone cannot prove handoff.
         turns = []
         assistant = False
+        machine: _Label | None = None
         for turn in self._utterances.values():
             if not turn.word_count and turn.cue is None:
                 continue
@@ -387,17 +446,34 @@ class Session:
             if (turns and turn.screening_part and turns[-1].screening_part
                     and turn.screening_part != turns[-1].screening_part):
                 turn = replace(turn, final=turn.final and turns[-1].final,
-                               cue=("screener", "screening_availability"), screening_part=None)
+                               cue=("screener", "screening_availability"), screening_part=None,
+                               screening_context="screening")
+            # Only a surviving final phrase can establish who answered.
+            # Reinterpret later recording cues here for live and cutoff alike.
+            if machine == "screener":
+                if turn.screening_context == "mailbox":
+                    turn = replace(turn, cue=("voicemail", "voicemail_phrase"))
+                elif turn.screening_context == "message":
+                    turn = replace(turn, cue=_TAKING_MESSAGE)
+            elif machine == "voicemail" and turn.cue == ("screener", "identity_and_purpose"):
+                # A mailbox can ask for a name and reason in a separate turn.
+                continue
             if turn.cue:
                 label, reason = turn.cue
                 if assistant and reason == "offer_to_help":
                     continue
+                if label == "human":
+                    machine = None
+                elif turn.final and turn.screening_context == "screening":
+                    machine = "screener"
+                elif turn.final and reason == "voicemail_phrase":
+                    machine = "voicemail"
                 if reason in ("automated_assistant", "call_management"):
                     assistant = True
                 elif label in ("human", "voicemail"):
                     assistant = False
             turns.append(turn)
-        return turns
+        return turns, machine == "screener"
 
     def _resolve(self, t_ms: int, *, cutoff: bool = False) -> Decision | None:
         # During loss or at cutoff, look past weak turns. A possible handoff
@@ -406,7 +482,7 @@ class Session:
         mailbox = False
         screening = False
         unconfirmed = False
-        turns = self._effective_turns()
+        turns, _ = self._effective_turns()
         for turn in reversed(turns):
             if turn.cue is None:
                 pickup |= turn.greeting
@@ -489,7 +565,8 @@ class Session:
         machine = cue is not None and cue[0] in ("voicemail", "screener")
         greeting = words.partition(" ")[0] in ("hi", "hello", "hey", "yes")
         self._utterances[key] = _Utterance(
-            revision, is_final, count, risk, greeting, cue, None if machine else _screening_part(words),
+            revision, is_final, count, risk, greeting, _screening_context(words, cue),
+            cue, None if machine else _screening_part(words),
         )
         if utterance_id is None and is_final:
             self._anonymous = object()
@@ -537,6 +614,9 @@ class Session:
         self._expects_audio = True
         self._last_audio_ms = t_ms
         if beep is not None:
+            _, screened = self._effective_turns()
+            if screened:
+                return self._publish(*_TAKING_MESSAGE, t_ms, commit=True)
             return self._publish("voicemail", "beep_after_speech", t_ms, commit=True)
 
         if is_active_frame(frame):
