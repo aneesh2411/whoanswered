@@ -45,6 +45,7 @@ class V2Detector:
 
 
 _ScreeningContext = Literal["screening", "message", "mailbox"]
+_HandoffCue = Literal["hold", "greeting", "echo"]
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,7 @@ class _Utterance:
     word_count: int
     machine_risk: bool
     greeting: bool
+    handoff: _HandoffCue | None
     screening_context: _ScreeningContext | None
     cue: tuple[_Label, str] | None
     screening_part: Literal["identity", "availability"] | None
@@ -197,6 +199,29 @@ def _machine_phrase(text: str, words: str) -> tuple[_Label, str] | None:
         r"(?! (?:and )?(?:your |a )?(?:phone |telephone |callback )?number)", words,
     ):
         return "screener", "screener_phrase"
+    return None
+
+
+_HOLD_REQUEST = re.compile(
+    r"(?:^|\bplease |\bkindly |\b(?:could|can|would) you )"
+    r"(?:(?:stay|remain) on (?:the|this) line|hang on|hold(?: on)?(?: the line)?|wait)"
+    r"(?=$| (?:please|while|for|a moment|a second|one moment|just|briefly|until|and)\b)"
+    r"|\b(?:one|just a) (?:moment|second|minute) (?:please|while (?:i|we) (?:check|see|try|connect|ask))\b"
+    r"|^(?:just )?(?:one|a) (?:moment|second|minute)$"
+)
+_BARE_GREETING = re.compile(r"(?:hello|hi|hey)(?: (?:hello|hi|hey)){0,2}")
+
+
+def _handoff_cue(text: str, words: str, prompts: list[str]) -> _HandoffCue | None:
+    # Normal echo removal needs three words. An exact short prompt cannot
+    # supply either half of a handoff during playback or its tail.
+    if _BARE_GREETING.fullmatch(words):
+        return "echo" if words in prompts else "greeting"
+    # Also recognize a request in its own sentence within a screening turn.
+    for part in re.split(r"[.!?;]", text):
+        phrase = _normalize(part) if part != text else words
+        if _HOLD_REQUEST.search(phrase) and phrase not in prompts:
+            return "hold"
     return None
 
 
@@ -437,7 +462,7 @@ class Session:
         # not identify a new speaker, and an offer alone cannot prove handoff.
         turns = []
         assistant = False
-        machine: _Label | None = None
+        context: Literal["screener", "holding", "greeted", "voicemail"] | None = None
         for turn in self._utterances.values():
             if not turn.word_count and turn.cue is None:
                 continue
@@ -448,14 +473,29 @@ class Session:
                 turn = replace(turn, final=turn.final and turns[-1].final,
                                cue=("screener", "screening_availability"), screening_part=None,
                                screening_context="screening")
-            # Only a surviving final phrase can establish who answered.
-            # Reinterpret later recording cues here for live and cutoff alike.
-            if machine == "screener":
+            # Only a later turn can answer a hold. A greeting in the hold
+            # request itself can otherwise match the generic question rule.
+            screened = context in ("screener", "holding")
+            if screened and turn.handoff == "hold" and turn.cue == ("human", "greeting_with_question"):
+                turn = replace(turn, cue=None)
+            if context == "holding":
+                if turn.handoff == "echo":
+                    continue
+                if turn.handoff == "greeting":
+                    cue = ("human", "greeting_after_screener_hold") if turn.final else None
+                    turn = replace(turn, cue=cue, screening_context=None)
+                elif turn.greeting and turn.cue == ("voicemail", "voicemail_phrase"):
+                    # The greeting continued into a recording instruction.
+                    turn = replace(turn, screening_context="mailbox")
+            # A bare greeting can still be the screener speaking. Keep the
+            # distinction between its message offer and a mailbox takeover.
+            if screened or context == "greeted":
                 if turn.screening_context == "mailbox":
                     turn = replace(turn, cue=("voicemail", "voicemail_phrase"))
                 elif turn.screening_context == "message":
                     turn = replace(turn, cue=_TAKING_MESSAGE)
-            elif machine == "voicemail" and turn.cue == ("screener", "identity_and_purpose"):
+                    context = "screener"
+            elif context == "voicemail" and turn.cue == ("screener", "identity_and_purpose"):
                 # A mailbox can ask for a name and reason in a separate turn.
                 continue
             if turn.cue:
@@ -463,17 +503,19 @@ class Session:
                 if assistant and reason == "offer_to_help":
                     continue
                 if label == "human":
-                    machine = None
+                    context = "greeted" if reason == "greeting_after_screener_hold" else None
                 elif turn.final and turn.screening_context == "screening":
-                    machine = "screener"
+                    context = "screener"
                 elif turn.final and reason == "voicemail_phrase":
-                    machine = "voicemail"
+                    context = "voicemail"
                 if reason in ("automated_assistant", "call_management"):
                     assistant = True
                 elif label in ("human", "voicemail"):
                     assistant = False
+            if context == "screener" and turn.final and turn.handoff == "hold":
+                context = "holding"
             turns.append(turn)
-        return turns, machine == "screener"
+        return turns, context in ("screener", "holding")
 
     def _resolve(self, t_ms: int, *, cutoff: bool = False) -> Decision | None:
         # During loss or at cutoff, look past weak turns. A possible handoff
@@ -565,8 +607,8 @@ class Session:
         machine = cue is not None and cue[0] in ("voicemail", "screener")
         greeting = words.partition(" ")[0] in ("hi", "hello", "hey", "yes")
         self._utterances[key] = _Utterance(
-            revision, is_final, count, risk, greeting, _screening_context(words, cue),
-            cue, None if machine else _screening_part(words),
+            revision, is_final, count, risk, greeting, _handoff_cue(remaining, words, prompts),
+            _screening_context(words, cue), cue, None if machine else _screening_part(words),
         )
         if utterance_id is None and is_final:
             self._anonymous = object()
